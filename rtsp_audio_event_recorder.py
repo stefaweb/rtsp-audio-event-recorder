@@ -9,7 +9,6 @@ Description :
     Records an RTSP audio stream, detects sound events using Silero VAD,
     saves segments as WAV files, and assembles them into MP3. MP3 metadata included.
     Timestamp of the final file is based on the first recorded segment.
-    Trims the first TRIM_START_SEC seconds of the final WAV to remove scratch noise.
 """
 
 # ---------------- CHECK REQUIRED MODULES ----------------
@@ -326,7 +325,7 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False):
         "id3v2",
         "-a", PREFIX,
         "-A", f"{rms_value:.4f}",
-        "-T", str(trck_value), # 0 = Unknow, 1 = VAD, 2 = HighSound, 3 = Mixed
+        "-T", str(trck_value),               # 0 = Unknow, 1 = VAD, 2 = HighSound, 3 = Mixed
         mp3_file
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -353,7 +352,7 @@ def ffmpeg_stream():
         "-flags", "low_delay",
         "-use_wallclock_as_timestamps", "1",
         "-i", RTSP_URL,
-        "-f", "s16le",          # <-- RAW PCM au lieu de WAV
+        "-f", "s16le",
         "-ac", str(CHANNELS),
         "-ar", str(SAMPLE_RATE),
         "-"
@@ -374,7 +373,7 @@ def main():
     startup_time = time.time()
     recording_start_time = None
 
-    chunk_size = SAMPLE_RATE * CHANNELS * 2  # 2 octets par échantillon int16
+    chunk_size = SAMPLE_RATE * CHANNELS * 2
 
     while True:
         try:
@@ -387,7 +386,6 @@ def main():
                 if not raw:
                     raise RuntimeError(f"RTSP stream ended for {PREFIX}.")
 
-                # Convertir le flux raw PCM en float
                 audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
                 buffer = np.concatenate((buffer, audio))
 
