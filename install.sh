@@ -75,6 +75,7 @@ PYTHON_MODULES=(
     numpy
     soundfile
     torch
+    torchaudio
 )
 
 echo "Installing/upgrading required Python modules..."
