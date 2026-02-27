@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # RTSP Audio Event Recorder Systemd Installer
-# Version : 1.0b1
+# Version : 1.0b2
 # Date    : 27-02-2026
 # Copyright (C) 2024-2026 by Stef
 
@@ -60,8 +60,9 @@ if [ "$MODE" == "delete" ]; then
     for f in "$SYSTEMD_ETC_DIR"/rtsp_audio_event_recorder@*.service; do
         FOUND=1
         instance=$(basename "$f" .service)
-        echo "Stopping and disabling systemd instance: $instance"
+        echo "Stopping instance: $instance"
         systemctl stop "$instance" 2>/dev/null || true
+        echo "Disabling instance: $instance"
         systemctl disable "$instance" 2>/dev/null || true
         echo "Removing systemd file: $f"
         rm -f "$f"
@@ -94,7 +95,6 @@ echo
 # Prepare systemd-files dir
 # --------------------------
 mkdir -p "$SYSTEMD_DIR"
-# Remove old template locally
 rm -f "$SYSTEMD_DIR"/rtsp_audio_event_recorder@*.service
 
 # --------------------------
@@ -138,40 +138,48 @@ echo "Systemd template created: $TEMPLATE_FILE"
 echo
 
 # --------------------------
-# Copy template to /etc/systemd/system and enable instances
+# Copy template to /etc/systemd/system if changed
 # --------------------------
-echo "Installing template into $SYSTEMD_ETC_DIR..."
-cp "$TEMPLATE_FILE" "$SYSTEMD_ETC_DIR/" || { echo "Error: failed to copy template"; exit 1; }
+ETC_TEMPLATE="$SYSTEMD_ETC_DIR/rtsp_audio_event_recorder@.service"
 
-for conf in "${CONFIG_FILES[@]}"; do
-    name=$(basename "$conf" .conf)
-    instance="${name#rtsp_audio_event_recorder-}"
-    echo "Enabling and starting instance: rtsp_audio_event_recorder@${instance}.service"
-    systemctl enable --now "rtsp_audio_event_recorder@${instance}.service" || echo "Warning: failed to enable/start $instance"
-done
+if [ -f "$ETC_TEMPLATE" ]; then
+    OLD_HASH=$(sha256sum "$ETC_TEMPLATE" | awk '{print $1}')
+else
+    OLD_HASH=""
+fi
+
+NEW_HASH=$(sha256sum "$TEMPLATE_FILE" | awk '{print $1}')
+
+if [ "$OLD_HASH" != "$NEW_HASH" ]; then
+    echo "Template changed. Copying to /etc/systemd/system and updating instances."
+    cp "$TEMPLATE_FILE" "$ETC_TEMPLATE"
+    chmod 644 "$ETC_TEMPLATE"
+    systemctl daemon-reload
+
+    for conf in "${CONFIG_FILES[@]}"; do
+        name=$(basename "$conf" .conf)
+        instance="${name#rtsp_audio_event_recorder-}"
+        echo "Enabling and restarting instance: rtsp_audio_event_recorder@${instance}.service"
+        systemctl enable "rtsp_audio_event_recorder@${instance}.service" >/dev/null 2>&1
+        systemctl restart "rtsp_audio_event_recorder@${instance}.service"
+    done
+else
+    echo "No changes in template. Skipping copy and service restart."
+fi
 
 # --------------------------
-# Useful commands
+# Additional instructions
 # --------------------------
 echo
-echo "=== Useful systemd commands for RTSP Audio Event Recorder ==="
-echo "List all running instances:"
-echo "  systemctl status 'rtsp_audio_event_recorder@*'"
-echo "Stop an instance:"
-echo "  systemctl stop rtsp_audio_event_recorder@<instance>.service"
-echo "Start an instance:"
-echo "  systemctl start rtsp_audio_event_recorder@<instance>.service"
-echo "Restart an instance:"
+echo "Basic systemctl commands for reference:"
+echo "  systemctl status rtsp_audio_event_recorder@<instance>.service"
+echo "  systemctl stop   rtsp_audio_event_recorder@<instance>.service"
+echo "  systemctl start  rtsp_audio_event_recorder@<instance>.service"
 echo "  systemctl restart rtsp_audio_event_recorder@<instance>.service"
-echo "Enable an instance at boot:"
-echo "  systemctl enable rtsp_audio_event_recorder@<instance>.service"
-echo "Disable an instance at boot:"
+echo "  systemctl enable  rtsp_audio_event_recorder@<instance>.service"
 echo "  systemctl disable rtsp_audio_event_recorder@<instance>.service"
-echo "Follow logs of an instance:"
-echo "  journalctl -fu rtsp_audio_event_recorder@<instance>.service"
-echo "Remove all instances (delete mode):"
-echo "  sudo ./install-systemd.sh -d"
 echo
-
-echo "All instances installed and started."
+echo "To remove all installed instances, run:"
+echo "  ./install-systemd.sh -d"
+echo
 echo "Installer finished. All template files are in $SYSTEMD_DIR"
