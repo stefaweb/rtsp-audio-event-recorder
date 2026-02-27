@@ -4,14 +4,17 @@
 RTSP Audio Event Recorder
 Version : 1.0b4
 Date    : 26-02-2026
-Author  : stef
+Copyright (C) 2024-2026 by Stef
 Description :
     Records an RTSP audio stream, detects sound events using Silero VAD,
     saves segments as WAV files, and assembles them into MP3. MP3 metadata included.
     Timestamp of the final file is based on the first recorded segment.
+TO DO: 
+    email, installer, systemd files, test with voice
 """
 
 # ---------------- CHECK REQUIRED MODULES ----------------
+# Ensures all required Python dependencies are present before execution.
 required_modules = ["os", "time", "logging", "subprocess", "numpy", "soundfile", "torch",
                     "datetime", "argparse", "configparser", "signal", "sys", "io", "contextlib", "shutil"]
 missing_modules = []
@@ -33,6 +36,7 @@ if missing_modules:
     sys.exit(1)
 
 # ---------------- CHECK REQUIRED BINARIES ----------------
+# Verifies required external binaries are available in PATH.
 import shutil
 required_binaries = ["ffmpeg", "sox", "id3v2"]
 missing_binaries = []
@@ -71,6 +75,7 @@ parser.add_argument("-f", "--config", default=None, help="Optional config file (
 args = parser.parse_args()
 
 # ---------------- CONFIG ----------------
+# Default runtime parameters. Can be overridden via config file.
 defaults = {
     "PREFIX": "segment_name",
     "RTSP_URL": "",
@@ -230,15 +235,21 @@ def save_wav_file(audio, sr, name_suffix="", trim_silence_ms=50):
     if len(audio)/sr < MIN_SOUND_DURATION:
         return None
 
-    # Trim silence
+    # Convert to absolute amplitude to detect activity boundaries.
     abs_audio = np.abs(audio)
+
+    # Threshold below which samples are considered silence.
+    # Using RMS_THRESHOLD / 2 makes trimming slightly more permissive
+    # than the runtime detection threshold.
     threshold = RMS_THRESHOLD / 2  # threshold to consider silence
-    # Indices where audio exceeds the threshold
+
+    # Indices where audio exceeds the threshold (start/end of real activity).
     non_silent_idx = np.where(abs_audio > threshold)[0]
     if len(non_silent_idx) == 0:
         return None  # completely silent audio
 
-    # Keep some padding before and after the active audio
+    # Keep a small configurable padding around detected activity.
+    # This prevents cutting attacks or decays too aggressively.
     start_idx = max(0, non_silent_idx[0] - int(trim_silence_ms/1000 * sr))
     end_idx = min(len(audio), non_silent_idx[-1] + int(trim_silence_ms/1000 * sr))
     trimmed_audio = audio[start_idx:end_idx]
@@ -258,7 +269,7 @@ def concatenate_wavs(wav_files, output_file):
 
     tmp_list_file = os.path.join(OUTPUT_DIR, "concat_list.txt")
 
-    # Prepare initial silence file
+    # Silence file is generated once and reused to ensure consistent padding
     silence_file = os.path.join(OUTPUT_DIR, "silence.wav")
     if SILENCE_PADDING_SEC > 0 and not os.path.exists(silence_file):
         silence_samples = np.zeros(int(SILENCE_PADDING_SEC * SAMPLE_RATE), dtype=np.float32)
