@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # RTSP Audio Event Recorder Systemd Installer
-# Version : 1.0b2
+# Version : 1.0b3
 # Date    : 27-02-2026
 # Copyright (C) 2024-2026 by Stef
 
@@ -18,11 +18,14 @@ fi
 # --------------------------
 MODE="install"
 INSTALLER_CONF=""
-while getopts "f:d" opt; do
+SINGLE_INSTANCE=""
+
+while getopts "f:dc:" opt; do
   case $opt in
     f) INSTALLER_CONF="$OPTARG" ;;
     d) MODE="delete" ;;
-    *) echo "Usage: $0 [-f installer.conf] [-d]"; exit 1 ;;
+    c) SINGLE_INSTANCE="$OPTARG" ;;
+    *) echo "Usage: $0 [-f installer.conf] [-d] [-c instance_name]"; exit 1 ;;
   esac
 done
 
@@ -36,7 +39,7 @@ TARGET_USER="recorder"
 TARGET_GROUP="recorder"
 TARGET_HOME="/home/$TARGET_USER"
 PYTHON_BIN="$TARGET_HOME/.venvs/bin/python"
-CONFIG_DIR="$TARGET_HOME"
+CONFIG_DIR="$TARGET_HOME/rtsp_audio_configs"
 WORKDIR="$TARGET_HOME"
 SYSTEMD_DIR="$SCRIPT_DIR/systemd-files"
 SYSTEMD_ETC_DIR="/etc/systemd/system"
@@ -50,29 +53,59 @@ if [ -f "$INSTALLER_CONF" ]; then
 fi
 
 # --------------------------
-# Delete mode (stop, disable, remove systemd files)
+# Delete mode
 # --------------------------
 if [ "$MODE" == "delete" ]; then
     echo "=== Delete mode: stopping, disabling, and removing installed systemd files in $SYSTEMD_ETC_DIR ==="
 
-    shopt -s nullglob
-    FOUND=0
-    for f in "$SYSTEMD_ETC_DIR"/rtsp_audio_event_recorder@*.service; do
-        FOUND=1
-        instance=$(basename "$f" .service)
-        echo "Stopping instance: $instance"
-        systemctl stop "$instance" 2>/dev/null || true
-        echo "Disabling instance: $instance"
-        systemctl disable "$instance" 2>/dev/null || true
-        echo "Removing systemd file: $f"
-        rm -f "$f"
-    done
-    shopt -u nullglob
+    TEMPLATE_FILE="$SYSTEMD_ETC_DIR/rtsp_audio_event_recorder@.service"
 
-    if [ $FOUND -eq 0 ]; then
-        echo "No rtsp_audio_event_recorder systemd files found in $SYSTEMD_ETC_DIR"
+    if [ -n "$SINGLE_INSTANCE" ]; then
+        SERVICE="rtsp_audio_event_recorder@${SINGLE_INSTANCE}.service"
+
+        echo "Stopping instance: $SERVICE"
+        systemctl stop "$SERVICE" 2>/dev/null || true
+
+        echo "Disabling instance: $SERVICE"
+        systemctl disable "$SERVICE" 2>/dev/null || true
+
+        LINK_FILE="$SYSTEMD_ETC_DIR/multi-user.target.wants/$SERVICE"
+        if [ -L "$LINK_FILE" ]; then
+            echo "Removing symlink: $LINK_FILE"
+            rm -f "$LINK_FILE"
+        fi
+
+        echo "Instance $SINGLE_INSTANCE removed."
+
     else
-        echo "All systemd instances removed."
+        FOUND=0
+
+        for link in "$SYSTEMD_ETC_DIR"/multi-user.target.wants/rtsp_audio_event_recorder@*.service; do
+            [ -e "$link" ] || continue
+            FOUND=1
+            SERVICE=$(basename "$link")
+
+            echo "Stopping instance: $SERVICE"
+            systemctl stop "$SERVICE" 2>/dev/null || true
+
+            echo "Disabling instance: $SERVICE"
+            systemctl disable "$SERVICE" 2>/dev/null || true
+
+            echo "Removing symlink: $link"
+            rm -f "$link"
+        done
+
+        if [ $FOUND -eq 0 ]; then
+            echo "No enabled rtsp_audio_event_recorder instances found."
+        else
+            echo "All enabled instances removed."
+        fi
+
+        if [ -f "$TEMPLATE_FILE" ]; then
+            echo "Removing template: $TEMPLATE_FILE"
+            rm -f "$TEMPLATE_FILE"
+            systemctl daemon-reload
+        fi
     fi
 
     exit 0
@@ -100,10 +133,19 @@ rm -f "$SYSTEMD_DIR"/rtsp_audio_event_recorder@*.service
 # --------------------------
 # Check config files
 # --------------------------
-CONFIG_FILES=("$CONFIG_DIR"/rtsp_audio_event_recorder-*.conf)
-if [ ${#CONFIG_FILES[@]} -eq 0 ]; then
-    echo "Error: No configuration files found in $CONFIG_DIR"
-    exit 1
+if [ -n "$SINGLE_INSTANCE" ]; then
+    CONF_FILE="$CONFIG_DIR/rtsp_audio_event_recorder-${SINGLE_INSTANCE}.conf"
+    if [ ! -f "$CONF_FILE" ]; then
+        echo "Error: No configuration file found: $CONF_FILE"
+        exit 1
+    fi
+    CONFIG_FILES=("$CONF_FILE")
+else
+    CONFIG_FILES=("$CONFIG_DIR"/rtsp_audio_event_recorder-*.conf)
+    if [ ${#CONFIG_FILES[@]} -eq 0 ]; then
+        echo "Error: No configuration files found in $CONFIG_DIR"
+        exit 1
+    fi
 fi
 
 echo "Found configuration files:"
@@ -155,17 +197,20 @@ if [ "$OLD_HASH" != "$NEW_HASH" ]; then
     cp "$TEMPLATE_FILE" "$ETC_TEMPLATE"
     chmod 644 "$ETC_TEMPLATE"
     systemctl daemon-reload
-
-    for conf in "${CONFIG_FILES[@]}"; do
-        name=$(basename "$conf" .conf)
-        instance="${name#rtsp_audio_event_recorder-}"
-        echo "Enabling and restarting instance: rtsp_audio_event_recorder@${instance}.service"
-        systemctl enable "rtsp_audio_event_recorder@${instance}.service" >/dev/null 2>&1
-        systemctl restart "rtsp_audio_event_recorder@${instance}.service"
-    done
 else
-    echo "No changes in template. Skipping copy and service restart."
+    echo "No changes in template. Skipping copy."
 fi
+
+# --------------------------
+# Enable and restart instances
+# --------------------------
+for conf in "${CONFIG_FILES[@]}"; do
+    name=$(basename "$conf" .conf)
+    instance="${name#rtsp_audio_event_recorder-}"
+    echo "Enabling and restarting instance: rtsp_audio_event_recorder@${instance}.service"
+    systemctl enable "rtsp_audio_event_recorder@${instance}.service" >/dev/null 2>&1
+    systemctl restart "rtsp_audio_event_recorder@${instance}.service"
+done
 
 # --------------------------
 # Additional instructions
@@ -181,5 +226,7 @@ echo "  systemctl disable rtsp_audio_event_recorder@<instance>.service"
 echo
 echo "To remove all installed instances, run:"
 echo "  ./install-systemd.sh -d"
+echo "To remove a single instance:"
+echo "  ./install-systemd.sh -d -c instance_name"
 echo
 echo "Installer finished. All template files are in $SYSTEMD_DIR"
