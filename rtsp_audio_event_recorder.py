@@ -2,14 +2,14 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0b4
-Date    : 26-02-2026
+Version : 1.0b5
+Date    : 27-02-2026
 Copyright (C) 2024-2026 by Stef
 Description :
     Records an RTSP audio stream, detects sound events using Silero VAD,
     saves segments as WAV files, and assembles them into MP3. MP3 metadata included.
     Timestamp of the final file is based on the first recorded segment.
-TO DO: 
+TO DO:
     email, installer, systemd files, test with voice
 """
 
@@ -77,6 +77,7 @@ args = parser.parse_args()
 # ---------------- CONFIG ----------------
 # Default runtime parameters. Can be overridden via config file.
 defaults = {
+    "HOME_DIR": "/home/recorder",
     "PREFIX": "segment_name",
     "RTSP_URL": "",
     "RTSP_TRANSPORT": "tcp",
@@ -92,9 +93,9 @@ defaults = {
     "CONSECUTIVE_CHUNKS_REQUIRED": 2,
     "ENABLE_SOUND_EVENTS": True,
     "ENABLE_MP3_CONVERSION": True,
-    "OUTPUT_DIR": "./recordings",
+    "OUTPUT_DIR": None,
+    "LOG_FILE": None,
     "LOG_LEVEL": "INFO",
-    "LOG_FILE": "rtsp_audio_events.log",
     "SILENCE_PADDING_SEC": 1.0,
     "TRIM_START_SEC": 0.05,
     "KEEP_FINAL_WAV": False
@@ -121,6 +122,21 @@ if args.config:
                     except ValueError:
                         config_values[key] = val
 
+# --- HOME_DIR ---
+HOME_DIR = config_values.get("HOME_DIR", "/home/www/local")
+os.makedirs(HOME_DIR, exist_ok=True)
+
+# --- OUTPUT_DIR et LOG_FILE basés sur HOME_DIR ---
+OUTPUT_DIR = config_values.get("OUTPUT_DIR") or os.path.join(HOME_DIR, "recordings")
+LOG_FILE = config_values.get("LOG_FILE") or os.path.join(HOME_DIR, "logs", f"rtsp_audio_event_recorder-{config_values['PREFIX']}.log")
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+
+# --- TMP DIR pour les segments WAV ---
+SEGMENT_TMP_DIR = "/tmp"
+os.makedirs(SEGMENT_TMP_DIR, exist_ok=True)
+
+# ---------------- APPLY CONFIG VALUES ----------------
 PREFIX = config_values["PREFIX"]
 RTSP_URL = config_values["RTSP_URL"]
 RTSP_TRANSPORT = config_values["RTSP_TRANSPORT"]
@@ -136,13 +152,12 @@ STARTUP_IGNORE_SEC = config_values["STARTUP_IGNORE_SEC"]
 CONSECUTIVE_CHUNKS_REQUIRED = config_values["CONSECUTIVE_CHUNKS_REQUIRED"]
 ENABLE_SOUND_EVENTS = config_values["ENABLE_SOUND_EVENTS"]
 ENABLE_MP3_CONVERSION = config_values["ENABLE_MP3_CONVERSION"]
-OUTPUT_DIR = config_values["OUTPUT_DIR"]
-LOG_LEVEL = config_values["LOG_LEVEL"].upper()
-LOG_FILE = config_values["LOG_FILE"]
 SILENCE_PADDING_SEC = config_values["SILENCE_PADDING_SEC"]
 TRIM_START_SEC = config_values["TRIM_START_SEC"]
 KEEP_FINAL_WAV = config_values["KEEP_FINAL_WAV"]
+LOG_LEVEL = config_values["LOG_LEVEL"].upper()
 
+# ---------------- CHECK REQUIRED CONFIG ----------------
 if not RTSP_URL:
     print("RTSP_URL must be set in config file.")
     sys.exit(1)
@@ -254,7 +269,7 @@ def save_wav_file(audio, sr, name_suffix="", trim_silence_ms=50):
     end_idx = min(len(audio), non_silent_idx[-1] + int(trim_silence_ms/1000 * sr))
     trimmed_audio = audio[start_idx:end_idx]
 
-    file_path = os.path.join(OUTPUT_DIR, f"{PREFIX}_{now_ts()}{name_suffix}.wav")
+    file_path = os.path.join(SEGMENT_TMP_DIR, f"{PREFIX}_{now_ts()}{name_suffix}.wav")
     sf.write(file_path, trimmed_audio, sr, subtype='PCM_16')
     logger.info(f"Saved WAV segment {os.path.basename(file_path)} ({len(trimmed_audio)/sr:.2f}s) after trimming silence.")
     return file_path
