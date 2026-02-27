@@ -150,10 +150,28 @@ for conf in "${CONFIG_FILES[@]}"; do
     systemctl enable --now "rtsp_audio_event_recorder@${instance}.service" || echo "Warning: failed to enable/start $instance"
 done
 
+# --------------------------
+# Useful commands
+# --------------------------
 echo
-echo "All instances installed and started."
-echo
-echo "To remove installed systemd instances, run:"
+echo "=== Useful systemd commands for RTSP Audio Event Recorder ==="
+echo "List all running instances:"
+echo "  systemctl status 'rtsp_audio_event_recorder@*'"
+echo "Stop an instance:"
+echo "  systemctl stop rtsp_audio_event_recorder@<instance>.service"
+echo "Start an instance:"
+echo "  systemctl start rtsp_audio_event_recorder@<instance>.service"
+echo "Restart an instance:"
+echo "  systemctl restart rtsp_audio_event_recorder@<instance>.service"
+echo "Enable an instance at boot:"
+echo "  systemctl enable rtsp_audio_event_recorder@<instance>.service"
+echo "Disable an instance at boot:"
+echo "  systemctl disable rtsp_audio_event_recorder@<instance>.service"
+echo "Follow logs of an instance:"
+echo "  journalctl -fu rtsp_audio_event_recorder@<instance>.service"
+echo "Remove all instances (delete mode):"
 echo "  sudo ./install-systemd.sh -d"
 echo
+
+echo "All instances installed and started."
 echo "Installer finished. All template files are in $SYSTEMD_DIR"
