@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # RTSP Audio Event Recorder Systemd Installer
-# Version : 1.0b4
+# Version : 1.0b5
 # Date    : 01-03-2026
 # Copyright (C) 2024-2026 by Stef
 
@@ -25,7 +25,7 @@ while getopts "f:dc:" opt; do
     f) INSTALLER_CONF="$OPTARG" ;;
     d) MODE="delete" ;;
     c) SINGLE_INSTANCE="$OPTARG" ;;
-    *) echo "Usage: $0 [-f installer.conf] [-d] [-c instance_name]"; exit 1 ;;
+    *) echo "Usage: $0 [-f install-systemd.conf] [-d] [-c instance_name]"; exit 1 ;;
   esac
 done
 
@@ -33,9 +33,9 @@ done
 # Paths and defaults
 # --------------------------
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-INSTALLER_CONF="${INSTALLER_CONF:-$SCRIPT_DIR/installer.conf}"
+INSTALLER_CONF="${INSTALLER_CONF:-$SCRIPT_DIR/install-systemd.conf}"
 
-# Defaults (can be overridden by installer.conf)
+# Defaults (can be overridden by install-systemd.conf)
 TARGET_USER="recorder"
 TARGET_GROUP="recorder"
 TARGET_HOME="/home/$TARGET_USER"
