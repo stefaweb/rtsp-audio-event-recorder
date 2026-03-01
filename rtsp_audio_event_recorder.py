@@ -2,8 +2,8 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0b6
-Date    : 28-02-2026
+Version : 1.0b7
+Date    : 01-03-2026
 Copyright (C) 2024-2026 by Stef
 
 Description:
@@ -79,7 +79,10 @@ defaults = {
     "LOG_LEVEL": "INFO",
     "SILENCE_PADDING_SEC": 1.0,
     "TRIM_START_SEC": 0.05,
-    "KEEP_FINAL_WAV": False
+    "KEEP_FINAL_WAV": False,
+    "MAX_EVENT_DURATION": 240.0,
+    "MAX_SESSION_DURATION": 900.0,
+    "EVENT_CONTINUITY_SEC": 60.0,
 }
 
 # Load configuration from file if provided
@@ -135,11 +138,9 @@ SILENCE_PADDING_SEC = config_values["SILENCE_PADDING_SEC"]
 TRIM_START_SEC = config_values["TRIM_START_SEC"]
 KEEP_FINAL_WAV = config_values["KEEP_FINAL_WAV"]
 LOG_LEVEL = config_values["LOG_LEVEL"].upper()
-
-# ---------------- NEW EVENT / SESSION CONFIG ----------------
-MAX_EVENT_DURATION = 240.0     # max length of a single audio event (seconds)
-MAX_SESSION_DURATION = 900.0   # max length of a recording session before forcing save
-EVENT_CONTINUITY_SEC = 60.0    # max gap between segments to merge into same event
+MAX_EVENT_DURATION = config_values["MAX_EVENT_DURATION"]
+MAX_SESSION_DURATION = config_values["MAX_SESSION_DURATION"]
+EVENT_CONTINUITY_SEC = config_values["EVENT_CONTINUITY_SEC"]
 
 # ---------------- CHECK CONFIG ----------------
 if not RTSP_URL:
@@ -328,6 +329,8 @@ def main():
     high_sound = False
     startup_time = time.time()
     recording_start_time = None
+    session_vad_detected = False
+    session_high_sound = False
     chunk_size = SAMPLE_RATE * CHANNELS * 2  # 16-bit audio
 
     while True:
@@ -364,7 +367,14 @@ def main():
                     segment_start_ts = now
                     vad_detected = bool(speech)
                     high_sound = high_sound_chunk
-                    logger.info(f"Activity detected - Starting recording. VAD events: {vad_detected}, RMS: {rms_value:.4f}, HighSound: {high_sound}")
+
+                    session_vad_detected = session_vad_detected or vad_detected
+                    session_high_sound = session_high_sound or high_sound
+
+                    logger.info(
+                        f"Activity detected - Starting recording. "
+                        f"VAD events: {vad_detected}, RMS: {rms_value:.4f}, HighSound: {high_sound}"
+                    )
 
                 if count_chunk:
                     last_activity_ts = now
@@ -392,8 +402,21 @@ def main():
                     last_activity_ts = None
                     consecutive_chunks = 0
 
-                # --- FORCE SESSION DURATION ---
-                if recording_start_time and now - recording_start_time >= MAX_SESSION_DURATION:
+                # --- SESSION DURATION CHECK ---
+                session_expired = recording_start_time and now - recording_start_time >= MAX_SESSION_DURATION
+                if session_expired:
+                    # 1. Flush segment actif
+                    if segment_start_ts and len(buffer) > 0:
+                        logger.info("Session duration reached - flushing active segment.")
+                        wav_file = save_wav_file(buffer, SAMPLE_RATE)
+                        if wav_file:
+                            segment_files.append(wav_file)
+                        buffer = np.array([], dtype=np.float32)
+                        segment_start_ts = None
+                        last_activity_ts = None
+                        consecutive_chunks = 0
+
+                    # 2. Concat segments existants
                     if segment_files:
                         first_file_ts = os.path.basename(segment_files[0]).replace(f"{PREFIX}_", "").split(".wav")[0]
                         final_wav = os.path.join(OUTPUT_DIR, f"{PREFIX}_{first_file_ts}_final.wav")
@@ -403,6 +426,8 @@ def main():
                             if os.path.exists(f) and f != final_wav:
                                 os.remove(f)
                         segment_files = []
+
+                    # 3. Reset session timer
                     recording_start_time = now
                     logger.info(f"Session duration exceeded {MAX_SESSION_DURATION}s - starting new session.")
 
