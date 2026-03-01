@@ -1,8 +1,8 @@
 #!/bin/bash
 
 # RTSP Audio Event Recorder Systemd Installer
-# Version : 1.0b3
-# Date    : 27-02-2026
+# Version : 1.0b4
+# Date    : 01-03-2026
 # Copyright (C) 2024-2026 by Stef
 
 # --------------------------
@@ -35,11 +35,13 @@ done
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALLER_CONF="${INSTALLER_CONF:-$SCRIPT_DIR/installer.conf}"
 
+# Defaults (can be overridden by installer.conf)
 TARGET_USER="recorder"
 TARGET_GROUP="recorder"
 TARGET_HOME="/home/$TARGET_USER"
 PYTHON_BIN="$TARGET_HOME/.venvs/bin/python"
-CONFIG_DIR="$TARGET_HOME/rtsp_audio_configs"
+CONFIGS_FOLDER="rtsp_audio_configs"
+CONFIGS_PATH="$TARGET_HOME/$CONFIGS_FOLDER"
 WORKDIR="$TARGET_HOME"
 SYSTEMD_DIR="$SCRIPT_DIR/systemd-files"
 SYSTEMD_ETC_DIR="/etc/systemd/system"
@@ -118,7 +120,8 @@ echo "=== RTSP Audio Event Recorder Systemd Installer ==="
 echo "Target user        : $TARGET_USER"
 echo "Target group       : $TARGET_GROUP"
 echo "Target home        : $TARGET_HOME"
-echo "Config directory   : $CONFIG_DIR"
+echo "Config folder      : $CONFIGS_FOLDER"
+echo "Config path        : $CONFIGS_PATH"
 echo "Working directory  : $WORKDIR"
 echo "Python executable  : $PYTHON_BIN"
 echo "Systemd output dir : $SYSTEMD_DIR"
@@ -134,16 +137,16 @@ rm -f "$SYSTEMD_DIR"/rtsp_audio_event_recorder@*.service
 # Check config files
 # --------------------------
 if [ -n "$SINGLE_INSTANCE" ]; then
-    CONF_FILE="$CONFIG_DIR/rtsp_audio_event_recorder-${SINGLE_INSTANCE}.conf"
+    CONF_FILE="$CONFIGS_PATH/rtsp_audio_event_recorder-${SINGLE_INSTANCE}.conf"
     if [ ! -f "$CONF_FILE" ]; then
         echo "Error: No configuration file found: $CONF_FILE"
         exit 1
     fi
     CONFIG_FILES=("$CONF_FILE")
 else
-    CONFIG_FILES=("$CONFIG_DIR"/rtsp_audio_event_recorder-*.conf)
+    CONFIG_FILES=("$CONFIGS_PATH"/rtsp_audio_event_recorder-*.conf)
     if [ ${#CONFIG_FILES[@]} -eq 0 ]; then
-        echo "Error: No configuration files found in $CONFIG_DIR"
+        echo "Error: No configuration files found in $CONFIGS_PATH"
         exit 1
     fi
 fi
@@ -167,7 +170,7 @@ After=network.target
 User=$TARGET_USER
 Group=$TARGET_GROUP
 WorkingDirectory=$WORKDIR
-ExecStart=$PYTHON_BIN $WORKDIR/rtsp_audio_event_recorder.py -f $CONFIG_DIR/rtsp_audio_event_recorder-%i.conf
+ExecStart=$PYTHON_BIN $WORKDIR/rtsp_audio_event_recorder.py -f $CONFIGS_PATH/rtsp_audio_event_recorder-%i.conf
 Restart=always
 RestartSec=5
 
