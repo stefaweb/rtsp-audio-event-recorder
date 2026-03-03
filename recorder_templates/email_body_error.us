@@ -1,0 +1,13 @@
+Hello,
+
+An error occurred in the RTSP Audio Event Recorder script for {PREFIX}.
+
+Error details:
+{ERROR_MSG}
+
+Timestamp: {TIMESTAMP}
+
+Please check the system as soon as possible.
+
+Best regards,
+Recorder Service
