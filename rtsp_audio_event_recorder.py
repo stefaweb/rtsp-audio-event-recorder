@@ -2,7 +2,7 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0b9
+Version : 1.0
 Date    : 03-03-2026
 Copyright (C) 2024-2026 by Stef
 
@@ -615,13 +615,26 @@ def main():
             # --- Wait before reconnect ---
             time.sleep(RECONNECT_DELAY)
 
-            # --- Notify support if configured ---
-            if EMAIL_TO_SUPPORT:
-                send_email(
-                    EMAIL_TO_SUPPORT,
-                    f"Recorder error on {PREFIX}",
-                    f"An error occurred:\n\n{str(e)}"
-                )
+# --- Notify support if configured with templates ---
+if EMAIL_TO_SUPPORT:
+    # Charger les templates d'erreur
+    subject_template = load_template(f"email_subject_error.{LANG}")
+    body_template = load_template(f"email_body_error.{LANG}")
+
+    if subject_template and body_template:
+        variables = {
+            "PREFIX": PREFIX,
+            "ERROR_MSG": str(e),
+            "TIMESTAMP": now_ts(),
+        }
+        subject = render_template(subject_template, variables)
+        body = render_template(body_template, variables)
+    else:
+        # fallback simple si template manquant
+        subject = f"Recorder error on {PREFIX}"
+        body = f"An error occurred:\n\n{str(e)}"
+
+    send_email(EMAIL_TO_SUPPORT, subject, body)
 
 # ---------------- ENTRY POINT ----------------
 if __name__ == "__main__":

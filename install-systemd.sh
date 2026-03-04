@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # RTSP Audio Event Recorder Systemd Installer
-# Version : 1.0b5
+# Version : 1.0
 # Date    : 01-03-2026
 # Copyright (C) 2024-2026 by Stef
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # RTSP Audio Event Recorder Installer Script
-# Version : 1.0b1
+# Version : 1.0
 # Date    : 27-02-2026
 # Copyright (C) 2024-2026 by Stef
 
