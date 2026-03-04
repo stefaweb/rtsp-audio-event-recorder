@@ -2,8 +2,8 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0
-Date    : 03-03-2026
+Version : 1.0.1
+Date    : 04-03-2026
 Copyright (C) 2024-2026 by Stef
 
 Description:
@@ -512,11 +512,15 @@ def main():
                     raise RuntimeError(f"RTSP stream ended for {PREFIX}.")
 
                 audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-                buffer = np.concatenate((buffer, audio))
                 now = time.time()
 
+                # Ignore startup noise
                 if now - startup_time < STARTUP_IGNORE_SEC:
                     continue
+
+                # Only accumulate audio if a segment is active
+                if segment_start_ts is not None:
+                    buffer = np.concatenate((buffer, audio))
 
                 speech = get_speech_timestamps(
                     torch.from_numpy(audio),
@@ -531,6 +535,10 @@ def main():
                 consecutive_chunks = consecutive_chunks + 1 if count_chunk else 0
 
                 if consecutive_chunks >= CONSECUTIVE_CHUNKS_REQUIRED and segment_start_ts is None:
+
+                    # Reset buffer when a new segment starts
+                    buffer = np.array([], dtype=np.float32)
+
                     segment_start_ts = now
                     vad_detected = bool(speech)
                     high_sound = high_sound_chunk
@@ -603,6 +611,31 @@ def main():
         except Exception as e:
             logger.error(f"Stream error: {e}")
 
+            # --- Notify support if configured ---
+            if EMAIL_TO_SUPPORT:
+                try:
+                    # Load error templates
+                    subject_template = load_template(f"email_subject_error.{LANG}")
+                    body_template = load_template(f"email_body_error.{LANG}")
+
+                    if subject_template and body_template:
+                        variables = {
+                            "PREFIX": PREFIX,
+                            "ERROR_MSG": str(e),
+                            "TIMESTAMP": now_ts(),
+                        }
+                        subject = render_template(subject_template, variables)
+                        body = render_template(body_template, variables)
+                    else:
+                        # Fallback if templates are missing
+                        subject = f"Recorder error on {PREFIX}"
+                        body = f"An error occurred:\n\n{str(e)}\n\nTimestamp: {now_ts()}"
+
+                    send_email(EMAIL_TO_SUPPORT, subject, body)
+
+                except Exception as email_err:
+                    logger.error(f"Failed to send support email: {email_err}")
+
             # --- Kill ffmpeg safely ---
             try:
                 if 'process' in locals() and process.poll() is None:
@@ -614,27 +647,6 @@ def main():
 
             # --- Wait before reconnect ---
             time.sleep(RECONNECT_DELAY)
-
-# --- Notify support if configured with templates ---
-if EMAIL_TO_SUPPORT:
-    # Charger les templates d'erreur
-    subject_template = load_template(f"email_subject_error.{LANG}")
-    body_template = load_template(f"email_body_error.{LANG}")
-
-    if subject_template and body_template:
-        variables = {
-            "PREFIX": PREFIX,
-            "ERROR_MSG": str(e),
-            "TIMESTAMP": now_ts(),
-        }
-        subject = render_template(subject_template, variables)
-        body = render_template(body_template, variables)
-    else:
-        # fallback simple si template manquant
-        subject = f"Recorder error on {PREFIX}"
-        body = f"An error occurred:\n\n{str(e)}"
-
-    send_email(EMAIL_TO_SUPPORT, subject, body)
 
 # ---------------- ENTRY POINT ----------------
 if __name__ == "__main__":
