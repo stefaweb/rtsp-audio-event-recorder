@@ -2,8 +2,8 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0.1
-Date    : 04-03-2026
+Version : 1.0.2
+Date    : 09-03-2026
 Copyright (C) 2024-2026 by Stef
 
 Description:
@@ -13,32 +13,41 @@ Description:
     maximum event/session duration, and can send email alerts for events.
 """
 
+import sys
+import importlib.util
+
 # ---------------- CHECK REQUIRED MODULES ----------------
 # Ensures all Python dependencies exist before running.
-required_modules = [
-    "os", "time", "logging", "subprocess", "numpy", "soundfile", "torch",
-    "datetime", "argparse", "configparser", "signal", "sys", "io", "contextlib", "shutil"
-]
+required_modules = {
+    "numpy": "pip install numpy",
+    "soundfile": "pip install soundfile",
+    "torch": "pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu",
+}
+
 missing_modules = []
-for mod in required_modules:
-    try:
-        __import__(mod)
-    except ImportError:
-        missing_modules.append(mod)
+
+for module in required_modules:
+    if importlib.util.find_spec(module) is None:
+        missing_modules.append(module)
 
 if missing_modules:
-    print("Error: Missing required Python modules:")
-    for m in missing_modules:
-        print(f"  - {m}")
-    if "torch" in missing_modules:
-        print("  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu")
-    print("  pip install " + " ".join([m for m in missing_modules if m != "torch"]))
+    print("Error: Missing required Python modules:\n")
+
+    for module in missing_modules:
+        print(f"  - {module}")
+
+    print("\nInstallation commands:\n")
+
+    for module in missing_modules:
+        print(f"  {required_modules[module]}")
+
+    print(f"\nPython version: {sys.version.split()[0]}")
     sys.exit(1)
 
 # ---------------- CHECK REQUIRED BINARIES ----------------
 # Ensures external binaries like ffmpeg, sox, and id3v2 are available.
 import shutil
-required_binaries = ["ffmpeg", "sox", "id3v2"]
+required_binaries = ["ffmpeg", "ffprobe", "sox", "id3v2"]
 missing_binaries = [cmd for cmd in required_binaries if not shutil.which(cmd)]
 if missing_binaries:
     print("Error: Missing required binaries:")
@@ -59,7 +68,6 @@ from datetime import datetime
 import argparse
 import configparser
 import signal
-import sys
 import io
 import contextlib
 import smtplib
@@ -292,7 +300,7 @@ def concatenate_wavs(wav_files, output_file):
     if not wav_files:
         return
     tmp_list_file = os.path.join(OUTPUT_DIR, f"concat_list_{PREFIX}.txt")
-    silence_file = os.path.join(OUTPUT_DIR, "silence.wav")
+    silence_file = os.path.join(SEGMENT_TMP_DIR, f"silence_{PREFIX}_{now_ts()}.wav")
     if SILENCE_PADDING_SEC > 0 and not os.path.exists(silence_file):
         silence_samples = np.zeros(int(SILENCE_PADDING_SEC * SAMPLE_RATE), dtype=np.float32)
         sf.write(silence_file, silence_samples, SAMPLE_RATE, subtype='PCM_16')
@@ -361,7 +369,7 @@ def send_email(to_address, subject, body):
     except Exception as e:
         logger.error(f"Email sending failed: {e}")
 
-def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False):
+def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0):
     """Convert WAV to MP3 with metadata and optionally send alert email"""
     if not ENABLE_MP3_CONVERSION:
         return
@@ -379,24 +387,29 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False):
         trck_value = 0
 
     # --- Read audio and compute RMS ---
-    audio_data, sr = sf.read(wav_file)
-    rms_value = rms(audio_data)
-    duration_sec = len(audio_data) / sr
+    duration_sec = get_audio_duration(wav_file)
 
     # --- Convert WAV to MP3 ---
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", wav_file, "-codec:a", "libmp3lame", "-qscale:a", "2", mp3_file],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
+    try:
+        subprocess.check_call(
+            ["ffmpeg", "-y", "-i", wav_file, "-codec:a", "libmp3lame", "-qscale:a", "2", mp3_file],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+    except subprocess.CalledProcessError as e:
+        logger.error(f"FFmpeg conversion failed for {wav_file}: {e}")
+        return
 
     # --- Add ID3 metadata ---
-    subprocess.run(
-        ["id3v2", "-a", PREFIX, "-A", f"{rms_value:.4f}", "-T", str(trck_value), mp3_file],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
+    try:
+        subprocess.check_call(
+            ["id3v2", "-a", PREFIX, "-A", f"{avg_rms:.3f}", "-T", str(trck_value), mp3_file],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+    except subprocess.CalledProcessError as e:
+        logger.error(f"ID3 metadata tagging failed: {e}")
 
     logger.info(f"Converted final MP3: {os.path.basename(mp3_file)} ({duration_sec:.2f}s) "
-                f"metadata -a {PREFIX}, -A {rms_value:.4f}, -T {trck_value}")
+                f"metadata -a {PREFIX}, -A {avg_rms:.3f}, -T {trck_value}")
 
     # --- Prepare download link dynamically ---
     final_mp3_name = os.path.basename(mp3_file)
@@ -431,7 +444,7 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False):
 
     # --- Compute SOUND_LENGTH with minutes/seconds ---
     minutes = int(duration_sec // 60)
-    seconds = int(round(duration_sec - minutes*60))
+    seconds = int(duration_sec % 60)
 
     if minutes > 0:
         min_text = minutes_singular if minutes == 1 else minutes_plural
@@ -443,10 +456,9 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False):
 
     # --- Prepare variables and render email ---
     if subject_template and body_template:
-        amplitude_value = VAD_THRESHOLD if vad_detected else RMS_THRESHOLD
         variables = {
             "PREFIX": PREFIX,
-            "AMPLITUDE_ADJUSTMENT": amplitude_value,
+            "AMPLITUDE_ADJUSTMENT": f"{avg_rms:.3f}",
             "SOUND_LENGTH": SOUND_LENGTH,
             "DOWNLOAD_LINK": download_link,
             "INPUT_THRESHOLD": RMS_THRESHOLD,
@@ -469,6 +481,24 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False):
         if os.path.exists(wav_file):
             os.remove(wav_file)
 
+def get_audio_duration(file_path):
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                file_path
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True
+        )
+        return float(result.stdout.strip())
+    except Exception:
+        return 0.0
+
 # ---------------- FFMPEG STREAM ----------------
 def ffmpeg_stream():
     """Start ffmpeg to pull RTSP audio stream"""
@@ -489,6 +519,8 @@ def main():
     segment_files = []
     session_vad_detected = False
     session_high_sound = False
+    session_rms_sum = 0.0
+    session_rms_count = 0
     buffer = np.array([], dtype=np.float32)
     last_activity_ts = None
     segment_start_ts = None
@@ -508,8 +540,10 @@ def main():
 
             while True:
                 raw = process.stdout.read(chunk_size)
-                if not raw:
-                    raise RuntimeError(f"RTSP stream ended for {PREFIX}.")
+
+                if len(raw) < chunk_size:
+                    logger.warning(f"Incomplete chunk read ({len(raw)} bytes), skipping.")
+                    continue
 
                 audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
                 now = time.time()
@@ -537,7 +571,7 @@ def main():
                 if consecutive_chunks >= CONSECUTIVE_CHUNKS_REQUIRED and segment_start_ts is None:
 
                     # Reset buffer when a new segment starts
-                    buffer = np.array([], dtype=np.float32)
+                    buffer = audio.copy()
 
                     segment_start_ts = now
                     vad_detected = bool(speech)
@@ -548,15 +582,22 @@ def main():
 
                     logger.info(
                         f"Activity detected - Starting recording. "
-                        f"VAD events: {vad_detected}, RMS: {rms_value:.4f}, HighSound: {high_sound}"
+                        f"VAD events: {vad_detected}, RMS: {rms_value:.3f}, HighSound: {high_sound}"
                     )
+
+                    session_rms_sum += rms_value
+                    session_rms_count += 1
 
                 if count_chunk:
                     last_activity_ts = now
 
                 # --- SAVE SEGMENT ON SILENCE ---
                 if segment_start_ts:
-                    silence_elapsed = now - last_activity_ts if last_activity_ts is not None else 0
+
+                    if last_activity_ts is None:
+                        last_activity_ts = now
+                    silence_elapsed = now - last_activity_ts
+
                     if silence_elapsed >= MAX_SILENCE_DURATION:
                         wav_file = save_wav_file(buffer, SAMPLE_RATE, trim_silence_ms=int(TRIM_START_SEC * 1000))
                         if wav_file:
@@ -596,7 +637,13 @@ def main():
                         first_file_ts = os.path.basename(segment_files[0]).replace(f"{PREFIX}_", "").split(".wav")[0]
                         final_wav = os.path.join(OUTPUT_DIR, f"{PREFIX}_{first_file_ts}_final.wav")
                         concatenate_wavs(segment_files, final_wav)
-                        convert_wav_to_mp3(final_wav, session_vad_detected, session_high_sound)
+                        avg_rms = session_rms_sum / session_rms_count if session_rms_count > 0 else 0
+                        convert_wav_to_mp3(
+                            final_wav,
+                            session_vad_detected,
+                            session_high_sound,
+                            avg_rms
+                        )
                         for f in segment_files:
                             if os.path.exists(f) and f != final_wav:
                                 os.remove(f)
@@ -605,6 +652,8 @@ def main():
                         session_high_sound = False
 
                     # 3. Reset session timer
+                    session_rms_sum = 0.0
+                    session_rms_count = 0
                     recording_start_time = now
                     logger.info(f"Session duration exceeded {MAX_SESSION_DURATION}s - starting new session.")
 
