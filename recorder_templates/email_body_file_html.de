@@ -1,0 +1,32 @@
+<html>
+<body style="font-family: Arial, sans-serif; font-size:14px; line-height:1.5;">
+<p>
+Ein Ton mit einer Bewertung von {AMPLITUDE_ADJUSTMENT} und einer Dauer von {SOUND_LENGTH} wurde bei {PREFIX} aufgenommen.<br>
+</p>
+<p>
+Klicken Sie auf diesen Button, um ihn anzuhören:
+</p>
+<p>
+<a href="{DOWNLOAD_LINK}" style="display:inline-block;padding:10px 16px;background:#007bff;color:white;text-decoration:none;border-radius:5px;font-weight:bold;">Aufnahme anhören</a><br>
+</p>
+<p>
+Jeder Ton mit einer Bewertung unter {INPUT_THRESHOLD} wird automatisch gelöscht.<br>
+</p>
+<p>
+Die Website zur Speicherung der Audiodateien ist passwortgeschützt:<br>
+</p>
+<p>
+Login: {WEB_LOGIN}<br>
+Passwort: {WEB_PWD}<br>
+</p>
+<p>
+Sie können auch alle Aufnahmen unter folgender Webadresse einsehen: {URL_SERVER}<br>
+</p>
+<p>
+Sie können den Soundbox-Stream anhören, indem Sie auf den Button klicken:
+</p>
+<p>
+<a href="{URL_LIVE}" style="display:inline-block;padding:10px 16px;background:#28a745;color:white;text-decoration:none;border-radius:5px;font-weight:bold;">Live-Stream</a><br>
+</p>
+</body>
+</html>

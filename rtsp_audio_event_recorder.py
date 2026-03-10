@@ -2,7 +2,7 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0.2
+Version : 1.0.3
 Date    : 09-03-2026
 Copyright (C) 2024-2026 by Stef
 
@@ -71,6 +71,7 @@ import signal
 import io
 import contextlib
 import smtplib
+import re
 from email.message import EmailMessage
 
 # ---------------- ARGUMENT PARSING ----------------
@@ -148,6 +149,10 @@ HOME_DIR = config_values.get("HOME_DIR", "/home/recorder")
 os.makedirs(HOME_DIR, exist_ok=True)
 TEMPLATE_DIR = config_values.get("TEMPLATE_DIR") or os.path.join(HOME_DIR, "recorder_templates")
 
+if not os.path.isdir(TEMPLATE_DIR):
+    print(f"Template directory not found: {TEMPLATE_DIR}")
+    sys.exit(1)
+
 OUTPUT_DIR = config_values.get("OUTPUT_DIR") or os.path.join(HOME_DIR, "recordings")
 LOG_FILE = config_values.get("LOG_FILE") or os.path.join(HOME_DIR, "logs", f"rtsp_audio_event_recorder-{config_values['PREFIX']}.log")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -216,8 +221,11 @@ def pid_running(pid):
 
 if os.path.exists(PID_FILE):
     with open(PID_FILE, "r") as f:
-        old_pid = int(f.read().strip())
-    if pid_running(old_pid):
+        try:
+            old_pid = int(f.read().strip())
+        except:
+            old_pid = None
+    if old_pid and pid_running(old_pid):
         print(f"Program already running with PID {old_pid} ({PID_FILE})")
         sys.exit(1)
     else:
@@ -246,6 +254,9 @@ def cleanup_and_exit(code=0):
     logger.info(f"RTSP stream {PREFIX} stopped.")
     sys.exit(code)
 
+import atexit
+atexit.register(cleanup_and_exit)
+
 def handle_interrupt(signum, frame):
     logger.info(f"Interrupt received. Shutting down RTSP stream {PREFIX} cleanly.")
     cleanup_and_exit(0)
@@ -255,14 +266,16 @@ signal.signal(signal.SIGTERM, handle_interrupt)
 
 # ---------------- LOAD VAD MODEL ----------------
 logger.info("============================================================")
-logger.info(f"Starting RTSP stream {PREFIX}.")
+safe_rtsp = RTSP_URL.split("@")[-1]
+logger.info(f"Starting RTSP stream {PREFIX} ({safe_rtsp})")
 logger.info("Loading Silero VAD model")
 f = io.StringIO()
 with contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
     vad_model, vad_utils = torch.hub.load(
         repo_or_dir="snakers4/silero-vad",
         model="silero_vad",
-        force_reload=False
+        force_reload=False,
+        trust_repo=True
     )
 get_speech_timestamps = vad_utils[0]
 output = f.getvalue().strip()
@@ -292,7 +305,7 @@ def save_wav_file(audio, sr, name_suffix="", trim_silence_ms=50):
     trimmed_audio = audio[start_idx:end_idx]
     file_path = os.path.join(SEGMENT_TMP_DIR, f"{PREFIX}_{now_ts()}{name_suffix}.wav")
     sf.write(file_path, trimmed_audio, sr, subtype='PCM_16')
-    logger.info(f"Saved WAV segment {os.path.basename(file_path)} ({len(trimmed_audio)/sr:.2f}s)")
+    logger.info(f"[SEGMENT] Saved {os.path.basename(file_path)} ({len(trimmed_audio)/sr:.2f}s)")
     return file_path
 
 def concatenate_wavs(wav_files, output_file):
@@ -326,15 +339,33 @@ def concatenate_wavs(wav_files, output_file):
         output_file
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.remove(tmp_list_file)
-    logger.info(f"Concatenated {len(wav_files)} segments into {os.path.basename(output_file)}")
+    logger.info(f"[SESSION] Concatenated {len(wav_files)} segments -> {os.path.basename(output_file)}")
 
-def load_template(filename):
-    path = os.path.join(TEMPLATE_DIR, filename)
-    if not os.path.exists(path):
-        logger.error(f"Template not found: {path}")
-        return ""
-    with open(path, "r", encoding="utf-8") as f:
-        return f.read()
+def load_template(base_name):
+    """
+    Load template with language fallback.
+    Example:
+        base_name = "email_body_file_html"
+        tries:
+            email_body_file_html.fr
+            email_body_file_html.en
+    """
+
+    candidates = [
+        f"{base_name}.{LANG}",
+        f"{base_name}.en"
+    ]
+
+    for filename in candidates:
+        path = os.path.join(TEMPLATE_DIR, filename)
+
+        if os.path.exists(path):
+            logger.info(f"Loaded template: {filename}")
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+
+    logger.error(f"No template found for {base_name} (LANG={LANG})")
+    return ""
 
 def render_template(template_str, variables):
     class SafeDict(dict):
@@ -344,7 +375,7 @@ def render_template(template_str, variables):
 
     return template_str.format_map(SafeDict(variables))
 
-def send_email(to_address, subject, body):
+def send_email(to_address, subject, html_body):
     if not to_address:
         return
 
@@ -353,21 +384,34 @@ def send_email(to_address, subject, body):
         msg["From"] = EMAIL_FROM
         msg["To"] = to_address
         msg["Subject"] = subject
-        msg.set_content(body)
+
+        # --- Create clean text fallback ---
+        text_body = html_body
+
+        text_body = re.sub(r"<br\s*/?>", "\n", text_body, flags=re.IGNORECASE)
+        text_body = re.sub(r"</p>", "\n\n", text_body, flags=re.IGNORECASE)
+        text_body = re.sub(r"</div>", "\n\n", text_body, flags=re.IGNORECASE)
+        text_body = re.sub(r"<[^<]+?>", "", text_body)
+        text_body = re.sub(r"\n\s+\n", "\n\n", text_body).strip()
+
+        msg.set_content(text_body)
+        msg.add_alternative(html_body, subtype="html")
 
         with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=10) as server:
+
             if SMTP_USE_TLS:
                 server.starttls()
+                server.ehlo()
 
             if SMTP_USERNAME:
                 server.login(SMTP_USERNAME, SMTP_PASSWORD)
 
             server.send_message(msg)
 
-        logger.info(f"Email sent to {to_address}")
+        logger.info(f"[EMAIL] Alert sent to {to_address}")
 
     except Exception as e:
-        logger.error(f"Email sending failed: {e}")
+        logger.error(f"[EMAIL] Email sending failed: {e}")
 
 def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0):
     """Convert WAV to MP3 with metadata and optionally send alert email"""
@@ -408,24 +452,27 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0
     except subprocess.CalledProcessError as e:
         logger.error(f"ID3 metadata tagging failed: {e}")
 
-    logger.info(f"Converted final MP3: {os.path.basename(mp3_file)} ({duration_sec:.2f}s) "
-                f"metadata -a {PREFIX}, -A {avg_rms:.3f}, -T {trck_value}")
+    logger.info(
+        f"[MP3] Converted {os.path.basename(mp3_file)} duration={duration_sec:.2f}s rms={avg_rms:.3f} track={trck_value}"
+    )
 
     # --- Prepare download link dynamically ---
     final_mp3_name = os.path.basename(mp3_file)
     download_link = f"{DOWNLOAD_LINK.rstrip('/')}/{final_mp3_name}" if DOWNLOAD_LINK else ""
+    if not DOWNLOAD_LINK:
+        logger.warning("DOWNLOAD_LINK not configured, email link will be empty.")
 
     # --- Load email templates ---
     subject_filename = f"email_subject_file.{LANG}"
-    body_filename = f"email_body_file.{LANG}"
-    subject_template = load_template(subject_filename)
-    body_template = load_template(body_filename)
+    body_filename = f"email_body_file_html.{LANG}"
+    subject_template = load_template("email_subject_file")
+    body_template = load_template("email_body_file_html")
     logger.info(f"Loaded subject template: {subject_filename}")
     logger.info(f"Loaded body template: {body_filename}")
 
     # --- Load minute/second localization ---
-    minutes_file = load_template(f"minutes.{LANG}")
-    seconds_file = load_template(f"seconds.{LANG}")
+    minutes_file = load_template("minutes")
+    seconds_file = load_template("seconds")
 
     # Defaults if template missing
     minutes_singular, minutes_plural = ("minute", "minutes")
@@ -499,6 +546,17 @@ def get_audio_duration(file_path):
     except Exception:
         return 0.0
 
+def read_full_chunk(pipe, chunk_size):
+    """Read exactly chunk_size bytes from a stdout pipe"""
+    buffer = bytearray()
+    while len(buffer) < chunk_size:
+        data = pipe.read(chunk_size - len(buffer))
+        if not data:
+            # EOF or ffmpeg process terminated
+            break
+        buffer.extend(data)
+    return bytes(buffer)
+
 # ---------------- FFMPEG STREAM ----------------
 def ffmpeg_stream():
     """Start ffmpeg to pull RTSP audio stream"""
@@ -512,7 +570,12 @@ def ffmpeg_stream():
     ]
     if LOG_LEVEL == "DEBUG":
         logger.debug(f"FFmpeg command: {' '.join(cmd)}")
-    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0
+    )
 
 # ---------------- MAIN LOOP ----------------
 def main():
@@ -533,19 +596,20 @@ def main():
 
     while True:
         try:
-            logger.info(f"Connecting to RTSP stream {PREFIX}.")
+            logger.info(f"[STREAM] Connecting to RTSP stream {PREFIX}")
             process = ffmpeg_stream()
             startup_time = time.time()
             recording_start_time = time.time()
 
             while True:
-                raw = process.stdout.read(chunk_size)
-
+                raw = read_full_chunk(process.stdout, chunk_size)
                 if len(raw) < chunk_size:
-                    logger.warning(f"Incomplete chunk read ({len(raw)} bytes), skipping.")
+                    logger.warning(f"[STREAM] Incomplete chunk read ({len(raw)} bytes), skipping")
                     continue
 
-                audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+                audio /= 32768.0
+
                 now = time.time()
 
                 # Ignore startup noise
@@ -554,7 +618,7 @@ def main():
 
                 # Only accumulate audio if a segment is active
                 if segment_start_ts is not None:
-                    buffer = np.concatenate((buffer, audio))
+                    buffer = np.append(buffer, audio)
 
                 speech = get_speech_timestamps(
                     torch.from_numpy(audio),
@@ -581,8 +645,7 @@ def main():
                     session_high_sound = session_high_sound or high_sound
 
                     logger.info(
-                        f"Activity detected - Starting recording. "
-                        f"VAD events: {vad_detected}, RMS: {rms_value:.3f}, HighSound: {high_sound}"
+                        f"[EVENT] Activity detected | VAD={vad_detected} RMS={rms_value:.3f} HighSound={high_sound}"
                     )
 
                     session_rms_sum += rms_value
@@ -609,7 +672,7 @@ def main():
 
                 # --- FORCE EVENT DURATION ---
                 if segment_start_ts and now - segment_start_ts >= MAX_EVENT_DURATION:
-                    logger.info(f"Event duration exceeded {MAX_EVENT_DURATION}s - forcing segment save.")
+                    logger.info(f"[EVENT] Event duration exceeded {MAX_EVENT_DURATION}s - forcing segment save.")
                     wav_file = save_wav_file(buffer, SAMPLE_RATE)
                     if wav_file:
                         segment_files.append(wav_file)
@@ -623,7 +686,7 @@ def main():
                 if session_expired:
                     # 1. Flush segment actif
                     if segment_start_ts and len(buffer) > 0:
-                        logger.info("Session duration reached - flushing active segment.")
+                        logger.info("[SESSION] Session duration reached - Flushing active segment.")
                         wav_file = save_wav_file(buffer, SAMPLE_RATE)
                         if wav_file:
                             segment_files.append(wav_file)
@@ -655,17 +718,17 @@ def main():
                     session_rms_sum = 0.0
                     session_rms_count = 0
                     recording_start_time = now
-                    logger.info(f"Session duration exceeded {MAX_SESSION_DURATION}s - starting new session.")
+                    logger.info(f"[SESSION] Session duration exceeded {MAX_SESSION_DURATION}s - Starting new session.")
 
         except Exception as e:
-            logger.error(f"Stream error: {e}")
+            logger.error(f"[STREAM] Error: {e}")
 
             # --- Notify support if configured ---
             if EMAIL_TO_SUPPORT:
                 try:
                     # Load error templates
-                    subject_template = load_template(f"email_subject_error.{LANG}")
-                    body_template = load_template(f"email_body_error.{LANG}")
+                    subject_template = load_template("email_subject_error")
+                    body_template = load_template("email_body_error")
 
                     if subject_template and body_template:
                         variables = {

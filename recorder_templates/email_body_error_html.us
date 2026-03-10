@@ -1,0 +1,24 @@
+<html>
+<body style="font-family: Arial, sans-serif; font-size:14px; line-height:1.5;">
+<p>
+Hello,<br>
+</p>
+<p>
+An error occurred in the RTSP Audio Event Recorder script for {PREFIX}.<br>
+</p>
+<p>
+Error details:<br>
+{ERROR_MSG}<br>
+</p>
+<p>
+Timestamp: {TIMESTAMP}<br>
+</p>
+<p>
+Please check the system as soon as possible.<br>
+</p>
+<p>
+Best regards,<br>
+Recorder Service<br>
+</p>
+</body>
+</html>

@@ -1,0 +1,32 @@
+<html>
+<body style="font-family: Arial, sans-serif; font-size:14px; line-height:1.5;">
+<p>
+A sound with a score of {AMPLITUDE_ADJUSTMENT} and a duration of {SOUND_LENGTH} has been recorded at {PREFIX}.<br>
+</p>
+<p>
+Click this button to listen to it:
+</p>
+<p>
+<a href="{DOWNLOAD_LINK}" style="display:inline-block;padding:10px 16px;background:#007bff;color:white;text-decoration:none;border-radius:5px;font-weight:bold;">Read recording</a><br>
+</p>
+<p>
+Any sound with a score below {INPUT_THRESHOLD} is automatically deleted.<br>
+</p>
+<p>
+The sound file storage site is password protected:<br>
+</p>
+<p>
+Login: {WEB_LOGIN}<br>
+Password: {WEB_PWD}<br>
+</p>
+<p>
+You can also view all recordings at this web address: {URL_SERVER}<br>
+</p>
+<p>
+You can listen to the soundbox stream by clicking the button:
+</p>
+<p>
+<a href="{URL_LIVE}" style="display:inline-block;padding:10px 16px;background:#28a745;color:white;text-decoration:none;border-radius:5px;font-weight:bold;">Live stream</a><br>
+</p>
+</body>
+</html>
