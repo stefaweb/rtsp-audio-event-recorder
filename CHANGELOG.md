@@ -1,7 +1,7 @@
 # rtsp-audio-event-recorder
 
 Version 1.0.3
-Date: 09-03-2026
+Date: 20-05-2026
 
 Improved
 	• Reliable RTSP audio capture using a new read_full_chunk() function to prevent partial chunk loss.
@@ -11,7 +11,7 @@ Improved
 	• Safer handling of PID files and RTSP credentials in logs.
 	• Improved FFmpeg pipe configuration to reduce buffering issues.
 	• Various stability fixes and logging improvements.
-
+	• Added /etc/logrotate.d/recorderlogs file.
 
 Version 1.0.1
 Date: 04-03-2026
