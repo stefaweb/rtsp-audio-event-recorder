@@ -2,8 +2,8 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0.3
-Date    : 09-03-2026
+Version : 1.0.4
+Date    : 08-07-2026
 Copyright (C) 2024-2026 by Stef
 
 Description:
@@ -45,9 +45,9 @@ if missing_modules:
     sys.exit(1)
 
 # ---------------- CHECK REQUIRED BINARIES ----------------
-# Ensures external binaries like ffmpeg, sox, and id3v2 are available.
+# Ensures required external binaries are available.
 import shutil
-required_binaries = ["ffmpeg", "ffprobe", "sox", "id3v2"]
+required_binaries = ["ffmpeg", "ffprobe", "id3v2"]
 missing_binaries = [cmd for cmd in required_binaries if not shutil.which(cmd)]
 if missing_binaries:
     print("Error: Missing required binaries:")
@@ -60,6 +60,7 @@ if missing_binaries:
 import os
 import time
 import logging
+import threading
 import subprocess
 import numpy as np
 import soundfile as sf
@@ -106,6 +107,7 @@ defaults = {
     "MAX_SESSION_DURATION": 900.0,
     "EVENT_CONTINUITY_SEC": 60.0,
     "LANG": "us",
+    "ERROR_MAIL_INTERVAL": 1800,
     "EMAIL_FROM": "",
     "EMAIL_TO": "",
     "EMAIL_TO_SUPPORT": "",
@@ -120,6 +122,7 @@ defaults = {
     "URL_SERVER": "",
     "URL_LIVE": "",
     "TEMPLATE_DIR": None,
+    "STREAM_RECOVERY_DELAY": 10,
 }
 
 # Load configuration from file if provided
@@ -184,6 +187,7 @@ MAX_EVENT_DURATION = config_values["MAX_EVENT_DURATION"]
 MAX_SESSION_DURATION = config_values["MAX_SESSION_DURATION"]
 EVENT_CONTINUITY_SEC = config_values["EVENT_CONTINUITY_SEC"]
 LANG = config_values["LANG"]
+ERROR_MAIL_INTERVAL = config_values["ERROR_MAIL_INTERVAL"]
 EMAIL_FROM = config_values["EMAIL_FROM"]
 EMAIL_TO = config_values["EMAIL_TO"]
 EMAIL_TO_SUPPORT = config_values["EMAIL_TO_SUPPORT"]
@@ -197,6 +201,7 @@ WEB_LOGIN = config_values["WEB_LOGIN"]
 WEB_PWD = config_values["WEB_PWD"]
 URL_SERVER = config_values["URL_SERVER"]
 URL_LIVE = config_values["URL_LIVE"]
+STREAM_RECOVERY_DELAY = config_values["STREAM_RECOVERY_DELAY"]
 
 # ---------------- EMAIL CONFIG VALIDATION ----------------
 if EMAIL_TO and not EMAIL_FROM:
@@ -215,9 +220,12 @@ PID_FILE = f"/tmp/{SCRIPT_NAME}_{PREFIX}.pid"
 def pid_running(pid):
     try:
         os.kill(pid, 0)
-        return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
+    else:
+        return True
 
 if os.path.exists(PID_FILE):
     with open(PID_FILE, "r") as f:
@@ -243,23 +251,32 @@ logging.basicConfig(
 logger = logging.getLogger("rtsp_audio")
 
 # ---------------- SIGNAL HANDLING ----------------
+import atexit
+
 cleanup_done = False
-def cleanup_and_exit(code=0):
+
+def cleanup():
     global cleanup_done
+
     if cleanup_done:
         return
+
     cleanup_done = True
+
     if os.path.exists(PID_FILE):
         os.remove(PID_FILE)
-    logger.info(f"RTSP stream {PREFIX} stopped.")
-    sys.exit(code)
 
-import atexit
-atexit.register(cleanup_and_exit)
+    if "logger" in globals():
+        logger.info(f"RTSP stream {PREFIX} stopped.")
+
+atexit.register(cleanup)
 
 def handle_interrupt(signum, frame):
-    logger.info(f"Interrupt received. Shutting down RTSP stream {PREFIX} cleanly.")
-    cleanup_and_exit(0)
+    logger.info(
+        f"Interrupt received. Shutting down RTSP stream {PREFIX} cleanly."
+    )
+    cleanup()
+    sys.exit(0)
 
 signal.signal(signal.SIGINT, handle_interrupt)
 signal.signal(signal.SIGTERM, handle_interrupt)
@@ -277,6 +294,7 @@ with contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
         force_reload=False,
         trust_repo=True
     )
+    vad_model.eval()
 get_speech_timestamps = vad_utils[0]
 output = f.getvalue().strip()
 if output:
@@ -286,7 +304,7 @@ logger.info("Silero VAD loaded successfully")
 
 # ---------------- UTILITY FUNCTIONS ----------------
 def now_ts():
-    return datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    return datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")
 
 def rms(audio):
     return np.sqrt(np.mean(np.square(audio)))
@@ -321,16 +339,39 @@ def concatenate_wavs(wav_files, output_file):
     with open(tmp_list_file, "w") as f:
         if SILENCE_PADDING_SEC > 0:
             f.write(f"file '{silence_file}'\n")
-        prev_ts = None
+
+        prev_end_ts = None
+
         for wf in wav_files:
-            ts_str = os.path.basename(wf).replace(f"{PREFIX}_", "").split(".wav")[0]
-            ts = datetime.strptime(ts_str, "%Y-%m-%d_%H-%M-%S")
-            if prev_ts:
-                gap = (ts - prev_ts).total_seconds()
+
+            ts_str = os.path.basename(wf).replace(f"{PREFIX}_", "").rsplit(".wav", 1)[0]
+            ts = datetime.strptime(ts_str, "%Y-%m-%d_%H-%M-%S-%f")
+
+            duration = get_audio_duration(wf)
+
+            start_ts = ts.timestamp()
+
+            if prev_end_ts is not None:
+
+                gap = start_ts - prev_end_ts
+
+                logger.debug(
+                    f"[SESSION] Gap between segments: {gap:.2f}s"
+                )
+
                 if gap > EVENT_CONTINUITY_SEC and SILENCE_PADDING_SEC > 0:
                     f.write(f"file '{silence_file}'\n")
+
             f.write(f"file '{wf}'\n")
-            prev_ts = ts
+
+            prev_end_ts = start_ts + duration
+
+            logger.debug(
+                f"[SESSION] Segment {os.path.basename(wf)} "
+                f"start={datetime.fromtimestamp(start_ts)} "
+                f"duration={duration:.2f}s "
+                f"end={datetime.fromtimestamp(prev_end_ts)}"
+            )
 
     subprocess.run([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0",
@@ -359,6 +400,7 @@ def load_template(base_name):
     for filename in candidates:
         path = os.path.join(TEMPLATE_DIR, filename)
 
+
         if os.path.exists(path):
             logger.info(f"Loaded template: {filename}")
             with open(path, "r", encoding="utf-8") as f:
@@ -374,6 +416,73 @@ def render_template(template_str, variables):
             return "{" + key + "}"
 
     return template_str.format_map(SafeDict(variables))
+
+def send_stream_error_alert(error_msg):
+    logger.info("[EMAIL] send_stream_error_alert() called")
+    global stream_error_active
+    global last_error_mail_time
+
+    now = time.time()
+
+    # First error or reminder interval reached
+    if (
+        not stream_error_active
+        or (now - last_error_mail_time) >= ERROR_MAIL_INTERVAL
+    ):
+
+        if not EMAIL_TO_SUPPORT:
+            logger.error("[EMAIL] EMAIL_TO_SUPPORT is empty")
+            return
+
+        stream_error_active = True
+
+        try:
+            subject_template = load_template("email_subject_error")
+            body_template = load_template("email_body_error_html")
+
+            if subject_template and body_template:
+
+                variables = {
+                    "PREFIX": PREFIX,
+                    "ERROR_MSG": error_msg,
+                    "TIMESTAMP": now_ts(),
+                }
+
+                subject = render_template(subject_template, variables)
+                body = render_template(body_template, variables)
+
+            else:
+
+                subject = f"Recorder error on {PREFIX}"
+                body = (
+                    f"An error occurred:\n\n"
+                    f"{error_msg}\n\n"
+                    f"Timestamp: {now_ts()}"
+                )
+
+            send_email(
+                EMAIL_TO_SUPPORT,
+                subject,
+                body
+            )
+
+            last_error_mail_time = time.time()
+
+            logger.info(
+                f"[EMAIL] Error notification sent "
+                f"(next reminder in {ERROR_MAIL_INTERVAL}s)"
+            )
+
+        except Exception as e:
+            logger.error(
+                f"Failed to send error alert: {e}"
+            )
+
+    else:
+        logger.debug(
+            "[EMAIL] Error notification skipped "
+            "(waiting reminder interval)"
+        )
 
 def send_email(to_address, subject, html_body):
     if not to_address:
@@ -539,7 +648,7 @@ def get_audio_duration(file_path):
                 file_path
             ],
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True
         )
         return float(result.stdout.strip())
@@ -559,26 +668,57 @@ def read_full_chunk(pipe, chunk_size):
 
 # ---------------- FFMPEG STREAM ----------------
 def ffmpeg_stream():
-    """Start ffmpeg to pull RTSP audio stream"""
     cmd = [
-        "ffmpeg", "-loglevel", "error", "-nostdin",
+        "ffmpeg",
+        "-loglevel", "error",
+        "-nostdin",
         "-rtsp_transport", RTSP_TRANSPORT,
-        "-fflags", "nobuffer", "-flags", "low_delay",
+        "-timeout", "30000000",    # 60 seconds (in microseconds)
+        "-fflags", "nobuffer",
+        "-flags", "low_delay",
         "-use_wallclock_as_timestamps", "1",
         "-i", RTSP_URL,
-        "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE), "-"
+        "-f", "s16le",
+        "-ac", str(CHANNELS),
+        "-ar", str(SAMPLE_RATE),
+        "-"
     ]
+
     if LOG_LEVEL == "DEBUG":
         logger.debug(f"FFmpeg command: {' '.join(cmd)}")
-    return subprocess.Popen(
+
+    process = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        bufsize=0
+        stderr=subprocess.PIPE,
+        bufsize=0,
     )
+
+    def read_stderr():
+        for line in iter(process.stderr.readline, b''):
+            logger.error(
+                f"[FFMPEG] {line.decode(errors='replace').strip()}"
+            )
+
+    threading.Thread(
+        target=read_stderr,
+        daemon=True
+    ).start()
+
+    return process
+
+# ---------------- ERROR ALERT STATE ----------------
+stream_error_active = False
+last_error_mail_time = 0
+stream_recovery_time = 0
 
 # ---------------- MAIN LOOP ----------------
 def main():
+    process = None
+    recording_start_time = None
+    global stream_error_active
+    global stream_recovery_time
+    global last_error_mail_time
     segment_files = []
     session_vad_detected = False
     session_high_sound = False
@@ -591,21 +731,47 @@ def main():
     vad_detected = False
     high_sound = False
     startup_time = time.time()
-    recording_start_time = None
     chunk_size = SAMPLE_RATE * CHANNELS * 2  # 16-bit audio
 
     while True:
         try:
             logger.info(f"[STREAM] Connecting to RTSP stream {PREFIX}")
             process = ffmpeg_stream()
+            logger.debug("[STREAM] FFmpeg process started.")
             startup_time = time.time()
-            recording_start_time = time.time()
+            if recording_start_time is None:
+                recording_start_time = time.time()
 
             while True:
+                if process.poll() is not None:
+                    raise RuntimeError(
+                        f"FFmpeg terminated unexpectedly (exit={process.returncode})"
+                    )
+
                 raw = read_full_chunk(process.stdout, chunk_size)
+
+                if len(raw) == 0:
+                    raise RuntimeError("No audio received from RTSP stream")
+
                 if len(raw) < chunk_size:
-                    logger.warning(f"[STREAM] Incomplete chunk read ({len(raw)} bytes), skipping")
+                    logger.warning(
+                        f"[STREAM] Incomplete audio chunk ({len(raw)} bytes), waiting..."
+                    )
                     continue
+
+                if stream_error_active:
+
+                    if stream_recovery_time == 0:
+                        stream_recovery_time = time.time()
+                        logger.info(
+                            f"[STREAM] RTSP stream recovered, waiting {STREAM_RECOVERY_DELAY}s confirmation..."
+                        )
+
+                    elif time.time() - stream_recovery_time >= STREAM_RECOVERY_DELAY:
+                        logger.info("[STREAM] RTSP stream stable again.")
+                        stream_error_active = False
+                        last_error_mail_time = 0
+                        stream_recovery_time = 0
 
                 audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
                 audio /= 32768.0
@@ -648,11 +814,10 @@ def main():
                         f"[EVENT] Activity detected | VAD={vad_detected} RMS={rms_value:.3f} HighSound={high_sound}"
                     )
 
-                    session_rms_sum += rms_value
-                    session_rms_count += 1
-
                 if count_chunk:
                     last_activity_ts = now
+                    session_rms_sum += rms_value
+                    session_rms_count += 1
 
                 # --- SAVE SEGMENT ON SILENCE ---
                 if segment_start_ts:
@@ -684,9 +849,9 @@ def main():
                 # --- SESSION DURATION CHECK ---
                 session_expired = recording_start_time is not None and now - recording_start_time >= MAX_SESSION_DURATION
                 if session_expired:
-                    # 1. Flush segment actif
+                    # 1. Flush active segment
                     if segment_start_ts and len(buffer) > 0:
-                        logger.info("[SESSION] Session duration reached - Flushing active segment.")
+                        logger.info("[SESSION] Maximum session duration reached. Flushing active segment.")
                         wav_file = save_wav_file(buffer, SAMPLE_RATE)
                         if wav_file:
                             segment_files.append(wav_file)
@@ -695,7 +860,7 @@ def main():
                         last_activity_ts = None
                         consecutive_chunks = 0
 
-                    # 2. Concat segments existants
+                    # 2. Concatenate existing segments
                     if segment_files:
                         first_file_ts = os.path.basename(segment_files[0]).replace(f"{PREFIX}_", "").split(".wav")[0]
                         final_wav = os.path.join(OUTPUT_DIR, f"{PREFIX}_{first_file_ts}_final.wav")
@@ -718,51 +883,59 @@ def main():
                     session_rms_sum = 0.0
                     session_rms_count = 0
                     recording_start_time = now
-                    logger.info(f"[SESSION] Session duration exceeded {MAX_SESSION_DURATION}s - Starting new session.")
+                    logger.info(
+                        f"[SESSION] Maximum session duration ({MAX_SESSION_DURATION}s) reached. Starting a new session."
+)
 
         except Exception as e:
             logger.error(f"[STREAM] Error: {e}")
 
             # --- Notify support if configured ---
-            if EMAIL_TO_SUPPORT:
-                try:
-                    # Load error templates
-                    subject_template = load_template("email_subject_error")
-                    body_template = load_template("email_body_error")
-
-                    if subject_template and body_template:
-                        variables = {
-                            "PREFIX": PREFIX,
-                            "ERROR_MSG": str(e),
-                            "TIMESTAMP": now_ts(),
-                        }
-                        subject = render_template(subject_template, variables)
-                        body = render_template(body_template, variables)
-                    else:
-                        # Fallback if templates are missing
-                        subject = f"Recorder error on {PREFIX}"
-                        body = f"An error occurred:\n\n{str(e)}\n\nTimestamp: {now_ts()}"
-
-                    send_email(EMAIL_TO_SUPPORT, subject, body)
-
-                except Exception as email_err:
-                    logger.error(f"Failed to send support email: {email_err}")
+            send_stream_error_alert(str(e))
 
             # --- Kill ffmpeg safely ---
             try:
-                if 'process' in locals() and process.poll() is None:
-                    process.kill()
-                    process.wait()
-                    logger.info("FFmpeg process terminated cleanly after error.")
+                if process is not None:
+
+                    if process.poll() is None:
+
+                        logger.info("[STREAM] Stopping FFmpeg...")
+
+                        process.terminate()
+
+                        try:
+                            process.wait(timeout=5)
+
+                        except subprocess.TimeoutExpired:
+
+                            logger.warning(
+                                "[STREAM] FFmpeg did not terminate, killing process."
+                            )
+
+                            process.kill()
+                            process.wait()
+
+                    logger.info("[STREAM] FFmpeg stopped.")
+
+                    if process.stdout:
+                        process.stdout.close()
+
+                    if process.stderr:
+                        process.stderr.close()
+
             except Exception as kill_err:
-                logger.error(f"Failed to kill ffmpeg process: {kill_err}")
+                logger.error(f"Failed to stop FFmpeg: {kill_err}")
 
             # --- Wait before reconnect ---
+            logger.warning(
+                f"[STREAM] Reconnecting in {RECONNECT_DELAY} seconds..."
+            )
             time.sleep(RECONNECT_DELAY)
+            logger.info("[STREAM] Reconnecting now.")
 
 # ---------------- ENTRY POINT ----------------
 if __name__ == "__main__":
     try:
         main()
     finally:
-        cleanup_and_exit(0)
+        cleanup()
