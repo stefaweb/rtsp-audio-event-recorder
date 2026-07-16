@@ -2,8 +2,8 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0.4
-Date    : 08-07-2026
+Version : 1.0.5
+Date    : 16-07-2026
 Copyright (C) 2024-2026 by Stef
 
 Description:
@@ -97,6 +97,7 @@ defaults = {
     "CONSECUTIVE_CHUNKS_REQUIRED": 2,
     "ENABLE_SOUND_EVENTS": True,
     "ENABLE_MP3_CONVERSION": True,
+    "ENABLE_EVENT_EMAILS": True,
     "OUTPUT_DIR": None,
     "LOG_FILE": None,
     "LOG_LEVEL": "INFO",
@@ -179,6 +180,7 @@ STARTUP_IGNORE_SEC = config_values["STARTUP_IGNORE_SEC"]
 CONSECUTIVE_CHUNKS_REQUIRED = config_values["CONSECUTIVE_CHUNKS_REQUIRED"]
 ENABLE_SOUND_EVENTS = config_values["ENABLE_SOUND_EVENTS"]
 ENABLE_MP3_CONVERSION = config_values["ENABLE_MP3_CONVERSION"]
+ENABLE_EVENT_EMAILS = config_values["ENABLE_EVENT_EMAILS"]
 SILENCE_PADDING_SEC = config_values["SILENCE_PADDING_SEC"]
 TRIM_START_SEC = config_values["TRIM_START_SEC"]
 KEEP_FINAL_WAV = config_values["KEEP_FINAL_WAV"]
@@ -627,8 +629,11 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0
         subject = render_template(subject_template, variables)
         body = render_template(body_template, variables)
 
-        if EMAIL_TO:
-            send_email(EMAIL_TO, subject, body)
+        if ENABLE_EVENT_EMAILS:
+            if EMAIL_TO:
+                send_email(EMAIL_TO, subject, body)
+        else:
+            logger.info("[EMAIL] Event email disabled by configuration.")
 
     # --- Clean up WAV if not needed ---
     if KEEP_FINAL_WAV:
