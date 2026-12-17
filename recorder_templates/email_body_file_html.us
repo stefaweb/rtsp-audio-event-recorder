@@ -28,5 +28,8 @@ You can listen to the soundbox stream by clicking the button:
 <p>
 <a href="{URL_LIVE}" style="display:inline-block;padding:10px 16px;background:#28a745;color:white;text-decoration:none;border-radius:5px;font-weight:bold;">Live stream</a><br>
 </p>
+<p>
+To listen to the live stream, use the same credentials as above.
+</p>
 </body>
 </html>

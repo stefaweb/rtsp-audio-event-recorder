@@ -26,7 +26,10 @@ Vous pouvez aussi consulter l'ensemble des sons à cette adresse Web : {URL_SERV
 Vous pouvez écouter le flux de la soundbox en cliquant sur le bouton :
 </p>
 <p>
-<a href="{URL_LIVE}" style="display:inline-block;padding:10px 16px;background:#28a745;color:white;text-decoration:none;border-radius:5px;font-weight:bold;">Live stream</a><br>
+<a href="{URL_LIVE}" style="display:inline-block;padding:10px 16px;background:#28a745;color:white;text-decoration:none;border-radius:5px;font-weight:bold;">Live-Stream</a><br>
+</p>
+<p>
+Pour l’écoute en direct, utilisez les mêmes identifiants que ci-dessus.
 </p>
 </body>
 </html>
