@@ -1,5 +1,20 @@
 # Changelog RTSP Audio Event Recorder
 
+## Version 1.2.0
+Date: 22-12-2026
+
+### Fixed
+- Reliability: at session end, source WAV segments are now deleted **only** when both the concatenation and the MP3 conversion succeed. `concatenate_wavs()` and `convert_wav_to_mp3()` return a success flag. For concatenation the output **duration** is verified to cover the sum of the input segments, because the ffmpeg concat demuxer can exit 0 while producing a truncated file when a segment is missing or unreadable; the MP3 step already fails on a non-zero ffmpeg exit. On failure the segments are kept (in the temp dir) and the session is retried on the next expiry, instead of being lost.
+- Error handling: an application bug is no longer reported as a stream error. Only genuine stream failures (`RuntimeError`, `OSError`, `IOError`, `BrokenPipeError`) trigger the support alert; other exceptions are logged as `[BUG]` with a traceback and no alert.
+
+### Changed
+- Temp files moved out of the web output directory: the ffmpeg concat list (`concat_list_<PREFIX>.txt`) is now written to the temp dir instead of `OUTPUT_DIR`.
+- The silence padding file uses a fixed name (`silence_<PREFIX>.wav`) instead of a timestamped one, so it is reused and no longer accumulates.
+
+### Notes
+- Output MP3 location, file names and ID3 tags are unchanged (musicindex compatibility).
+- On repeated concatenation/MP3 failure, kept segments accumulate until a session succeeds (acceptable for rare failures).
+
 ## Version 1.1.0
 Date: 22-12-2026
 

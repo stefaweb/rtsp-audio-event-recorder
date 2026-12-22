@@ -2,7 +2,7 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.1.0
+Version : 1.2.0
 Date    : 22-12-2026
 Copyright (C) 2024-2026 by Stef
 
@@ -376,9 +376,9 @@ def save_wav_file(audio, sr, name_suffix="", trim_silence_ms=50):
 def concatenate_wavs(wav_files, output_file):
     """Concatenate segments, adding padding for continuity and EVENT_CONTINUITY_SEC"""
     if not wav_files:
-        return
-    tmp_list_file = os.path.join(OUTPUT_DIR, f"concat_list_{PREFIX}.txt")
-    silence_file = os.path.join(SEGMENT_TMP_DIR, f"silence_{PREFIX}_{now_ts()}.wav")
+        return False
+    tmp_list_file = os.path.join(SEGMENT_TMP_DIR, f"concat_list_{PREFIX}.txt")
+    silence_file = os.path.join(SEGMENT_TMP_DIR, f"silence_{PREFIX}.wav")
     if SILENCE_PADDING_SEC > 0 and not os.path.exists(silence_file):
         silence_samples = np.zeros(int(SILENCE_PADDING_SEC * SAMPLE_RATE), dtype=np.float32)
         sf.write(silence_file, silence_samples, SAMPLE_RATE, subtype='PCM_16')
@@ -388,6 +388,7 @@ def concatenate_wavs(wav_files, output_file):
             f.write(f"file '{silence_file}'\n")
 
         prev_end_ts = None
+        total_input_duration = 0.0
 
         for wf in wav_files:
 
@@ -395,6 +396,7 @@ def concatenate_wavs(wav_files, output_file):
             ts = datetime.strptime(ts_str, "%Y-%m-%d_%H-%M-%S-%f")
 
             duration = get_audio_duration(wf)
+            total_input_duration += duration
 
             start_ts = ts.timestamp()
 
@@ -420,14 +422,27 @@ def concatenate_wavs(wav_files, output_file):
                 f"end={datetime.fromtimestamp(prev_end_ts)}"
             )
 
-    subprocess.run([
+    result = subprocess.run([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0",
         "-i", tmp_list_file,
         "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-c:a", "pcm_s16le",
         output_file
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    os.remove(tmp_list_file)
+    if os.path.exists(tmp_list_file):
+        os.remove(tmp_list_file)
+    # The concat demuxer can exit 0 while producing a truncated file when a
+    # segment is missing or unreadable, so check the output duration covers the
+    # inputs (padding only adds to it) rather than trusting the return code alone.
+    out_duration = get_audio_duration(output_file) if os.path.exists(output_file) else 0.0
+    if result.returncode != 0 or out_duration <= 0 or out_duration + 1.0 < total_input_duration:
+        logger.error(
+            f"[SESSION] Concatenation failed for {os.path.basename(output_file)} "
+            f"(ffmpeg exit={result.returncode}, output={out_duration:.2f}s, "
+            f"expected>={total_input_duration:.2f}s); source segments kept."
+        )
+        return False
     logger.info(f"[SESSION] Concatenated {len(wav_files)} segments -> {os.path.basename(output_file)}")
+    return True
 
 def load_template(base_name):
     """
@@ -572,7 +587,7 @@ def send_email(to_address, subject, html_body):
 def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0):
     """Convert WAV to MP3 with metadata and optionally send alert email"""
     if not ENABLE_MP3_CONVERSION:
-        return
+        return True
 
     mp3_file = wav_file.replace("_final.wav", ".mp3")
 
@@ -596,8 +611,8 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
     except subprocess.CalledProcessError as e:
-        logger.error(f"FFmpeg conversion failed for {wav_file}: {e}")
-        return
+        logger.error(f"FFmpeg conversion failed for {wav_file}: {e}; source segments kept.")
+        return False
 
     # --- Add ID3 metadata ---
     try:
@@ -686,6 +701,8 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0
     else:
         if os.path.exists(wav_file):
             os.remove(wav_file)
+
+    return True
 
 def get_audio_duration(file_path):
     try:
@@ -920,20 +937,25 @@ def main():
                     if segment_files:
                         first_file_ts = os.path.basename(segment_files[0]).replace(f"{PREFIX}_", "").split(".wav")[0]
                         final_wav = os.path.join(OUTPUT_DIR, f"{PREFIX}_{first_file_ts}_final.wav")
-                        concatenate_wavs(segment_files, final_wav)
                         avg_rms = session_rms_sum / session_rms_count if session_rms_count > 0 else 0
-                        convert_wav_to_mp3(
+                        if concatenate_wavs(segment_files, final_wav) and convert_wav_to_mp3(
                             final_wav,
                             session_vad_detected,
                             session_high_sound,
                             avg_rms
-                        )
-                        for f in segment_files:
-                            if os.path.exists(f) and f != final_wav:
-                                os.remove(f)
-                        segment_files = []
-                        session_vad_detected = False
-                        session_high_sound = False
+                        ):
+                            # Success: source segments can be removed safely
+                            for f in segment_files:
+                                if os.path.exists(f) and f != final_wav:
+                                    os.remove(f)
+                            segment_files = []
+                            session_vad_detected = False
+                            session_high_sound = False
+                        else:
+                            logger.error(
+                                "[SESSION] Concatenation or MP3 conversion failed; "
+                                "source segments kept for the next attempt."
+                            )
 
                     # 3. Reset session timer
                     session_rms_sum = 0.0
@@ -944,11 +966,15 @@ def main():
 )
 
         except Exception as e:
-            logger.error(f"[STREAM] Error: {e}")
             write_state("error")
 
-            # --- Notify support if configured ---
-            send_stream_error_alert(str(e))
+            if isinstance(e, (RuntimeError, OSError, IOError, BrokenPipeError)):
+                # Genuine stream failure: alert support and reconnect
+                logger.error(f"[STREAM] Error: {e}")
+                send_stream_error_alert(str(e))
+            else:
+                # Application bug: log with traceback, no false support alert
+                logger.error(f"[BUG] Application error (no support alert): {e}", exc_info=True)
 
             # --- Kill ffmpeg safely ---
             try:
