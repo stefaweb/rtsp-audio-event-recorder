@@ -22,11 +22,9 @@ Il est conçu pour tourner en service permanent, une instance par flux, sous `sy
 
 - Linux avec Python **3.9+**.
 - Binaires système : **ffmpeg** (dont **ffprobe**) et **id3v2**.
-- Modules Python (dans un environnement virtuel) : **numpy**, **soundfile**, **torch**, **torchaudio**.
-- Le modèle Silero VAD est téléchargé depuis `torch.hub` au premier lancement (accès réseau nécessaire une fois).
+- Modules Python (dans un environnement virtuel) : **numpy**, **soundfile**, **torch**, **torchaudio**, épinglés dans `requirements.txt`.
+- Le modèle Silero VAD est téléchargé depuis `torch.hub` au premier lancement (épinglé au tag `v6.2.3` ; accès réseau nécessaire une fois).
 - Un serveur SMTP pour les notifications (p. ex. un Postfix local sur `localhost:25`).
-
-> Remarque : `install.sh` vérifie encore `sox` ; c'est une dépendance héritée, plus utilisée à l'exécution (retirée en 1.0.4). L'installer ou retirer cette vérification de `install.sh` fonctionne dans les deux cas.
 
 ## Installation
 
@@ -41,7 +39,7 @@ cd rtsp-audio-event-recorder
 - vérifie Python ≥ 3.9 et les binaires système requis ;
 - crée `~/logs` et `~/web` ;
 - crée un environnement virtuel dans `~/.venvs` (surchargeable : `VENV_PATH=/chemin ./install.sh`) ;
-- installe les modules Python dans cet environnement.
+- installe les modules Python épinglés (`requirements.txt`) dans cet environnement.
 
 Lancez-le avec l'utilisateur qui exécutera le service (p. ex. un utilisateur dédié `recorder`).
 
@@ -58,7 +56,8 @@ Principaux paramètres (voir le fichier d'exemple pour la liste complète et les
 | Paramètre | Description |
 |---|---|
 | `PREFIX` | Nom utilisé pour les fichiers, l'artiste ID3 et dans les courriels. |
-| `RTSP_URL` | URL RTSP complète, p. ex. `rtsp://login:password@hote:554/axis-media/media.amp`. |
+| `RTSP_URL` | URL RTSP, p. ex. `rtsp://hote:554/axis-media/media.amp`. Peut inclure les identifiants. |
+| `RTSP_USER` / `RTSP_PASSWORD` | Optionnel : identifiants ajoutés à `RTSP_URL`, mot de passe URL-encodé (`@`, `:`, `/` acceptés). Un `%` littéral s'écrit `%%`. |
 | `RTSP_TRANSPORT` | `tcp` (recommandé) ou `udp`. |
 | `SAMPLE_RATE` / `CHANNELS` | Format de capture (défaut `16000` / `1`). |
 | `VAD_THRESHOLD` / `RMS_THRESHOLD` | Sensibilité de détection. |
@@ -71,6 +70,7 @@ Principaux paramètres (voir le fichier d'exemple pour la liste complète et les
 | `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USE_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD` | Réglages SMTP. |
 | `DOWNLOAD_LINK`, `URL_SERVER`, `URL_LIVE`, `WEB_LOGIN`, `WEB_PWD` | Liens et identifiants affichés dans les courriels. |
 | `LOG_LEVEL`, `LOG_FILE` | Journalisation. |
+| `STATE_FILE` | Fichier d'état mis à jour à chaque bloc audio, pour une supervision externe (p. ex. Xymon). |
 
 ## Exécution
 
@@ -101,7 +101,7 @@ journalctl -u rtsp_audio_event_recorder@moninstance.service -f
 
 ## Modèles de courriel
 
-Les modèles sont dans `recorder_templates/`, un jeu par langue (suffixe `.fr`, `.us`, `.de`, …). `LANG` dans la configuration choisit la langue, avec un repli vers l'anglais quand un modèle manque :
+Les modèles sont dans `recorder_templates/`, un jeu par langue (suffixe `.fr`, `.us`, `.de`, …). `LANG` dans la configuration choisit la langue, avec un repli vers les modèles `.us` quand un modèle `LANG` manque :
 
 - `email_subject_file_html.<lang>` / `email_body_file_html.<lang>` — notification d'événement ;
 - `email_subject_error_html.<lang>` / `email_body_error_html.<lang>` — alerte d'erreur de flux ;
@@ -123,7 +123,9 @@ Variables remplacées à l'envoi :
 
 ## Journaux
 
-Chaque instance écrit dans `LOG_FILE` (défaut `~/logs/rtsp_audio_event_recorder-<PREFIX>.log`). Un fichier `recorderlogs` d'exemple est fourni pour `/etc/logrotate.d/`.
+Chaque instance écrit dans `LOG_FILE` (défaut `~/logs/rtsp_audio_event_recorder-<PREFIX>.log`). Un fichier `recorderlogs` d'exemple est fourni pour `/etc/logrotate.d/` (utilise `copytruncate`).
+
+Chaque instance met aussi à jour `STATE_FILE` (défaut `~/state/rtsp_audio_event_recorder-<PREFIX>.state`) à chaque bloc audio, pour une supervision d'activité externe.
 
 ## Licence
 

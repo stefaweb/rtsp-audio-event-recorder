@@ -1,14 +1,10 @@
 /home/recorder/logs/*.log {
-        daily
-        missingok
-        rotate 352
-        compress
-        delaycompress
-        notifempty
-        create 644 recorder recorder
-        sharedscripts
-
-        postrotate
-                systemctl restart 'rtsp_audio_event_recorder@*.service' >/dev/null 2>&1 || true
-        endscript
+    su recorder recorder
+    daily
+    missingok
+    rotate 352
+    compress
+    delaycompress
+    notifempty
+    copytruncate
 }

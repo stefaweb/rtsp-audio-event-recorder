@@ -10,3 +10,7 @@ rad.json
 *.flf
 TestResults.xml
 .DS_Store
+
+### Python ###
+__pycache__/
+*.pyc
