@@ -22,11 +22,9 @@ It is designed to run as a long-lived service, one instance per stream, under `s
 
 - Linux with Python **3.9+**.
 - System binaries: **ffmpeg** (including **ffprobe**) and **id3v2**.
-- Python modules (installed in a virtualenv): **numpy**, **soundfile**, **torch**, **torchaudio**.
-- The Silero VAD model is downloaded from `torch.hub` on first run (network access required once).
+- Python modules (installed in a virtualenv): **numpy**, **soundfile**, **torch**, **torchaudio**, pinned in `requirements.txt`.
+- The Silero VAD model is downloaded from `torch.hub` on first run (pinned to tag `v6.2.3`; network access required once).
 - An SMTP server for notifications (e.g. a local Postfix on `localhost:25`).
-
-> Note: `install.sh` still checks for `sox`; it is a legacy dependency, no longer used at runtime (removed in 1.0.4). Installing it, or editing the check out of `install.sh`, both work.
 
 ## Installation
 
@@ -41,7 +39,7 @@ cd rtsp-audio-event-recorder
 - checks Python ≥ 3.9 and the required system binaries;
 - creates `~/logs` and `~/web`;
 - creates a virtualenv at `~/.venvs` (override with `VENV_PATH=/path ./install.sh`);
-- installs the Python modules into that virtualenv.
+- installs the pinned Python modules (`requirements.txt`) into that virtualenv.
 
 Run it as the user that will own the service (e.g. a dedicated `recorder` user).
 
@@ -58,7 +56,8 @@ Key parameters (see the example file for the full list and comments):
 | Parameter | Description |
 |---|---|
 | `PREFIX` | Name used for file names, ID3 artist, and in emails. |
-| `RTSP_URL` | Full RTSP URL, e.g. `rtsp://login:password@host:554/axis-media/media.amp`. |
+| `RTSP_URL` | RTSP URL, e.g. `rtsp://host:554/axis-media/media.amp`. May include inline credentials. |
+| `RTSP_USER` / `RTSP_PASSWORD` | Optional: credentials added to `RTSP_URL` with the password URL-encoded (`@`, `:`, `/` safe). A literal `%` must be written `%%`. |
 | `RTSP_TRANSPORT` | `tcp` (recommended) or `udp`. |
 | `SAMPLE_RATE` / `CHANNELS` | Capture format (default `16000` / `1`). |
 | `VAD_THRESHOLD` / `RMS_THRESHOLD` | Event-detection sensitivity. |
@@ -71,6 +70,7 @@ Key parameters (see the example file for the full list and comments):
 | `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USE_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD` | SMTP settings. |
 | `DOWNLOAD_LINK`, `URL_SERVER`, `URL_LIVE`, `WEB_LOGIN`, `WEB_PWD` | Links and credentials shown in emails. |
 | `LOG_LEVEL`, `LOG_FILE` | Logging. |
+| `STATE_FILE` | State file updated on each audio chunk, for external supervision (e.g. Xymon). |
 
 ## Running
 
@@ -101,7 +101,7 @@ journalctl -u rtsp_audio_event_recorder@myinstance.service -f
 
 ## Email templates
 
-Templates live in `recorder_templates/`, one set per language (suffix `.fr`, `.us`, `.de`, …). `LANG` in the configuration selects the language, with a fallback to English when a template is missing:
+Templates live in `recorder_templates/`, one set per language (suffix `.fr`, `.us`, `.de`, …). `LANG` in the configuration selects the language, with a fallback to the `.us` templates when a `LANG` template is missing:
 
 - `email_subject_file_html.<lang>` / `email_body_file_html.<lang>` — event notification;
 - `email_subject_error_html.<lang>` / `email_body_error_html.<lang>` — stream-error alert;
@@ -123,7 +123,9 @@ Placeholders substituted at send time:
 
 ## Logs
 
-Each instance writes to `LOG_FILE` (default `~/logs/rtsp_audio_event_recorder-<PREFIX>.log`). A sample `recorderlogs` file is provided for `/etc/logrotate.d/`.
+Each instance writes to `LOG_FILE` (default `~/logs/rtsp_audio_event_recorder-<PREFIX>.log`). A sample `recorderlogs` file is provided for `/etc/logrotate.d/` (uses `copytruncate`).
+
+Each instance also updates `STATE_FILE` (default `~/state/rtsp_audio_event_recorder-<PREFIX>.state`) on every audio chunk, for external activity supervision.
 
 ## License
 

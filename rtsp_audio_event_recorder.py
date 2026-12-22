@@ -2,8 +2,8 @@
 
 """
 RTSP Audio Event Recorder
-Version : 1.0.5
-Date    : 16-07-2026
+Version : 1.1.0
+Date    : 22-12-2026
 Copyright (C) 2024-2026 by Stef
 
 Description:
@@ -73,6 +73,7 @@ import io
 import contextlib
 import smtplib
 import re
+from urllib.parse import quote, urlsplit, urlunsplit
 from email.message import EmailMessage
 
 # ---------------- ARGUMENT PARSING ----------------
@@ -85,6 +86,8 @@ defaults = {
     "HOME_DIR": "/home/recorder",
     "PREFIX": "segment_name",
     "RTSP_URL": "",
+    "RTSP_USER": "",
+    "RTSP_PASSWORD": "",
     "RTSP_TRANSPORT": "tcp",
     "RECONNECT_DELAY": 5,
     "SAMPLE_RATE": 16000,
@@ -100,6 +103,7 @@ defaults = {
     "ENABLE_EVENT_EMAILS": True,
     "OUTPUT_DIR": None,
     "LOG_FILE": None,
+    "STATE_FILE": None,
     "LOG_LEVEL": "INFO",
     "SILENCE_PADDING_SEC": 1.0,
     "TRIM_START_SEC": 0.05,
@@ -159,8 +163,10 @@ if not os.path.isdir(TEMPLATE_DIR):
 
 OUTPUT_DIR = config_values.get("OUTPUT_DIR") or os.path.join(HOME_DIR, "recordings")
 LOG_FILE = config_values.get("LOG_FILE") or os.path.join(HOME_DIR, "logs", f"rtsp_audio_event_recorder-{config_values['PREFIX']}.log")
+STATE_FILE = config_values.get("STATE_FILE") or os.path.join(HOME_DIR, "state", f"rtsp_audio_event_recorder-{config_values['PREFIX']}.state")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
 
 SEGMENT_TMP_DIR = "/tmp"
 os.makedirs(SEGMENT_TMP_DIR, exist_ok=True)
@@ -168,6 +174,8 @@ os.makedirs(SEGMENT_TMP_DIR, exist_ok=True)
 # ---------------- APPLY CONFIG VALUES ----------------
 PREFIX = config_values["PREFIX"]
 RTSP_URL = config_values["RTSP_URL"]
+RTSP_USER = config_values["RTSP_USER"]
+RTSP_PASSWORD = config_values["RTSP_PASSWORD"]
 RTSP_TRANSPORT = config_values["RTSP_TRANSPORT"]
 RECONNECT_DELAY = config_values["RECONNECT_DELAY"]
 SAMPLE_RATE = config_values["SAMPLE_RATE"]
@@ -204,6 +212,20 @@ WEB_PWD = config_values["WEB_PWD"]
 URL_SERVER = config_values["URL_SERVER"]
 URL_LIVE = config_values["URL_LIVE"]
 STREAM_RECOVERY_DELAY = config_values["STREAM_RECOVERY_DELAY"]
+
+# ---------------- BUILD RTSP URL FROM SEPARATE CREDENTIALS ----------------
+# If RTSP_USER is set, build the connection URL from RTSP_USER / RTSP_PASSWORD,
+# URL-encoding each so that '@', ':' or '/' in the password do not break the URL.
+# Any credentials already present in RTSP_URL are replaced. Note: with the
+# default configparser interpolation, a literal '%' in RTSP_PASSWORD must be
+# written '%%' in the .conf file.
+if RTSP_USER:
+    _parts = urlsplit(RTSP_URL)
+    _host = _parts.netloc.split("@")[-1]
+    _userinfo = quote(RTSP_USER, safe="")
+    if RTSP_PASSWORD != "":
+        _userinfo += ":" + quote(RTSP_PASSWORD, safe="")
+    RTSP_URL = urlunsplit((_parts.scheme, f"{_userinfo}@{_host}", _parts.path, _parts.query, _parts.fragment))
 
 # ---------------- EMAIL CONFIG VALIDATION ----------------
 if EMAIL_TO and not EMAIL_FROM:
@@ -252,6 +274,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("rtsp_audio")
 
+def redact(text):
+    """Mask RTSP credentials (user:password@) before logging."""
+    return re.sub(r"(rtsp://)[^/@\s]+@", r"\1***@", text)
+
 # ---------------- SIGNAL HANDLING ----------------
 import atexit
 
@@ -291,7 +317,7 @@ logger.info("Loading Silero VAD model")
 f = io.StringIO()
 with contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
     vad_model, vad_utils = torch.hub.load(
-        repo_or_dir="snakers4/silero-vad",
+        repo_or_dir="snakers4/silero-vad:v6.2.3",
         model="silero_vad",
         force_reload=False,
         trust_repo=True
@@ -307,6 +333,25 @@ logger.info("Silero VAD loaded successfully")
 # ---------------- UTILITY FUNCTIONS ----------------
 def now_ts():
     return datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")
+
+def write_state(status="ok", rms_value=None):
+    """Write a small state file for external supervision (e.g. Xymon).
+
+    Updated on every audio chunk so a probe can detect a stalled stream
+    (stale timestamp) even when the tunnel is up.
+    """
+    try:
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w") as sfh:
+            sfh.write(f"timestamp={int(time.time())}\n")
+            sfh.write(f"iso={datetime.now().isoformat(timespec='seconds')}\n")
+            sfh.write(f"prefix={PREFIX}\n")
+            sfh.write(f"status={status}\n")
+            if rms_value is not None:
+                sfh.write(f"rms={rms_value:.4f}\n")
+        os.replace(tmp, STATE_FILE)
+    except Exception as e:
+        logger.debug(f"[STATE] Could not write state file: {e}")
 
 def rms(audio):
     return np.sqrt(np.mean(np.square(audio)))
@@ -391,12 +436,12 @@ def load_template(base_name):
         base_name = "email_body_file_html"
         tries:
             email_body_file_html.fr
-            email_body_file_html.en
+            email_body_file_html.us
     """
 
     candidates = [
         f"{base_name}.{LANG}",
-        f"{base_name}.en"
+        f"{base_name}.us"
     ]
 
     for filename in candidates:
@@ -678,7 +723,7 @@ def ffmpeg_stream():
         "-loglevel", "error",
         "-nostdin",
         "-rtsp_transport", RTSP_TRANSPORT,
-        "-timeout", "30000000",    # 60 seconds (in microseconds)
+        "-timeout", "30000000",    # 30 seconds (in microseconds)
         "-fflags", "nobuffer",
         "-flags", "low_delay",
         "-use_wallclock_as_timestamps", "1",
@@ -690,7 +735,7 @@ def ffmpeg_stream():
     ]
 
     if LOG_LEVEL == "DEBUG":
-        logger.debug(f"FFmpeg command: {' '.join(cmd)}")
+        logger.debug(f"FFmpeg command: {redact(' '.join(cmd))}")
 
     process = subprocess.Popen(
         cmd,
@@ -701,9 +746,14 @@ def ffmpeg_stream():
 
     def read_stderr():
         for line in iter(process.stderr.readline, b''):
-            logger.error(
-                f"[FFMPEG] {line.decode(errors='replace').strip()}"
-            )
+            msg = redact(line.decode(errors="replace").strip())
+            if not msg:
+                continue
+            # Known benign, high-frequency message: keep it out of ERROR.
+            if "non monotonically increasing dts" in msg:
+                logger.debug(f"[FFMPEG] {msg}")
+            else:
+                logger.error(f"[FFMPEG] {msg}")
 
     threading.Thread(
         target=read_stderr,
@@ -799,6 +849,7 @@ def main():
                 )
 
                 rms_value = rms(audio)
+                write_state("ok", rms_value)
                 high_sound_chunk = rms_value >= RMS_THRESHOLD
                 count_chunk = bool(speech) or (high_sound_chunk and ENABLE_SOUND_EVENTS)
                 consecutive_chunks = consecutive_chunks + 1 if count_chunk else 0
@@ -894,6 +945,7 @@ def main():
 
         except Exception as e:
             logger.error(f"[STREAM] Error: {e}")
+            write_state("error")
 
             # --- Notify support if configured ---
             send_stream_error_alert(str(e))

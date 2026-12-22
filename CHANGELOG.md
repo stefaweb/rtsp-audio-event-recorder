@@ -1,5 +1,31 @@
 # Changelog RTSP Audio Event Recorder
 
+## Version 1.1.0
+Date: 22-12-2026
+
+### Added
+- `RTSP_USER` / `RTSP_PASSWORD` options: the connection URL is built with the password URL-encoded, so `@`, `:` or `/` are safe. `RTSP_URL` with inline credentials is still accepted. With configparser interpolation, a literal `%` in `RTSP_PASSWORD` must be written `%%`.
+- `STATE_FILE`: a small state file updated on every audio chunk (timestamp, status, last RMS) for external activity supervision (e.g. Xymon).
+- `requirements.txt` with pinned dependencies (numpy, soundfile, torch/torchaudio CPU); `install.sh` installs from it.
+
+### Changed
+- Silero VAD pinned to tag `v6.2.3` in `torch.hub.load` (was the moving `master`).
+- Credentials masked (`rtsp://***@`) in the DEBUG FFmpeg command log and in `[FFMPEG]` stderr lines.
+- FFmpeg "non monotonically increasing dts" messages moved from ERROR to DEBUG.
+- Email template language fallback is now `.us` (the shipped templates) instead of the non-existent `.en`.
+- `install.sh` requires `ffprobe` (used by the script) and no longer `sox` (removed in 1.0.4).
+- `recorderlogs` aligned with the deployed logrotate (`copytruncate`, `su recorder recorder`).
+- `-timeout` comment corrected (30 seconds, not 60).
+
+### Notes
+- Output MP3 location, file names and ID3 tags are unchanged (musicindex compatibility).
+- Credentials still appear in the ffmpeg process arguments (`ps`), inherent to RTSP; mitigate at system level if needed.
+
+## Version 1.0.5
+Date: 16-07-2026
+
+- Deployed baseline prior to 1.1.0 (see git history).
+
 ## Version 1.0.4
 Date: 08-07-2026
 

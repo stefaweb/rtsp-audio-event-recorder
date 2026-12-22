@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # RTSP Audio Event Recorder Installer Script
-# Version : 1.0
-# Date    : 27-02-2026
+# Version : 1.1
+# Date    : 22-12-2026
 # Copyright (C) 2024-2026 by Stef
 
 set -e
@@ -36,7 +36,7 @@ fi
 echo "Python version OK: $PY_MAJOR.$PY_MINOR"
 
 # --- Check required system binaries ---
-required_binaries=("ffmpeg" "sox" "id3v2")
+required_binaries=("ffmpeg" "ffprobe" "id3v2")
 missing_binaries=()
 for cmd in "${required_binaries[@]}"; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -70,16 +70,14 @@ source "$VENV_PATH/bin/activate"
 echo "Upgrading pip, setuptools, wheel..."
 pip install --upgrade pip setuptools wheel --upgrade-strategy only-if-needed
 
-# --- Python modules to install ---
-PYTHON_MODULES=(
-    numpy
-    soundfile
-    torch
-    torchaudio
-)
-
-echo "Installing/upgrading required Python modules..."
-pip install --upgrade --upgrade-strategy only-if-needed "${PYTHON_MODULES[@]}"
+# --- Python modules to install (pinned, see requirements.txt) ---
+REQ_FILE="$(dirname "$0")/requirements.txt"
+if [ ! -f "$REQ_FILE" ]; then
+    echo "requirements.txt not found next to install.sh: $REQ_FILE"
+    return 1 2>/dev/null || exit 1
+fi
+echo "Installing pinned Python modules from $REQ_FILE..."
+pip install -r "$REQ_FILE" --extra-index-url https://download.pytorch.org/whl/cpu
 
 # --- Installation complete ---
 echo "=== Installation Complete ==="
