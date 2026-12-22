@@ -34,14 +34,14 @@ cd rtsp-audio-event-recorder
 ./install.sh
 ```
 
-`install.sh`:
+`install.sh` has two phases. The command above runs the **venv** phase, which:
 
 - checks Python ≥ 3.9 and the required system binaries;
 - creates `~/logs` and `~/web`;
 - creates a virtualenv at `~/.venvs` (override with `VENV_PATH=/path ./install.sh`);
 - installs the pinned Python modules (`requirements.txt`) into that virtualenv.
 
-Run it as the user that will own the service (e.g. a dedicated `recorder` user).
+Run the venv phase as the user that will own the service (e.g. a dedicated `recorder` user); it refuses to run as root. The **systemd** phase (`sudo ./install.sh systemd`, see below) installs the services. Run `./install.sh --help` for the full usage.
 
 ## Configuration
 
@@ -83,13 +83,13 @@ python rtsp_audio_event_recorder.py -f rtsp_audio_event_recorder-myinstance.conf
 
 ### As a systemd service (multi-instance)
 
-Place one configuration file per stream in `~/rtsp_audio_configs/`, named `rtsp_audio_event_recorder-<instance>.conf`. Adjust `install-systemd.conf` (target user, home, virtualenv path, config folder), then, as root:
+Place one configuration file per stream in `~/rtsp_audio_configs/`, named `rtsp_audio_event_recorder-<instance>.conf`. Adjust `install-systemd.conf` (target user, home, virtualenv path, config folder), then run the **systemd** phase of `install.sh` as root:
 
 ```bash
-./install-systemd.sh                 # install/enable/restart all instances
-./install-systemd.sh -c myinstance   # a single instance
-./install-systemd.sh -d              # remove all instances
-./install-systemd.sh -d -c myinstance # remove one instance
+sudo ./install.sh systemd                   # install/enable/restart all instances
+sudo ./install.sh systemd -c myinstance     # a single instance
+sudo ./install.sh systemd -d                # remove all instances
+sudo ./install.sh systemd -d -c myinstance  # remove one instance
 ```
 
 The installer generates a `rtsp_audio_event_recorder@.service` template, copies it to `/etc/systemd/system/` only when it changed, runs `daemon-reload`, then enables and restarts each instance. Manage instances with the usual `systemctl` commands:

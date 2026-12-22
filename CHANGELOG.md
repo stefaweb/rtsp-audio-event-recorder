@@ -11,6 +11,7 @@ Date: 22-12-2026
 - Error handling: an application bug is no longer reported as a stream error. Only genuine stream failures (`RuntimeError`, `OSError`, `IOError`, `BrokenPipeError`) trigger the support alert; other exceptions are logged as `[BUG]` with a traceback and no alert.
 
 ### Changed
+- Installer unified: `install-systemd.sh` is merged into `install.sh` as a `systemd` sub-command (`sudo ./install.sh systemd [-f <conf>] [-d] [-c <instance>]`). The default `venv` phase is unchanged and now refuses to run as root; the `systemd` phase requires root. `install.sh` bumped to 1.2; `install-systemd.sh` removed (`install-systemd.conf` and `systemd-files/` unchanged).
 - Emails (event notifications and support alerts) are now sent in a detached daemon thread (`send_email_async()`), so SMTP latency can no longer stall audio capture (the main loop is not blocked waiting on `smtplib`).
 - Temp files moved out of the web output directory: the ffmpeg concat list (`concat_list_<PREFIX>.txt`) is now written to the temp dir instead of `OUTPUT_DIR`.
 - The silence padding file uses a fixed name (`silence_<PREFIX>.wav`) instead of a timestamped one, so it is reused and no longer accumulates.

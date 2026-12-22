@@ -34,14 +34,14 @@ cd rtsp-audio-event-recorder
 ./install.sh
 ```
 
-`install.sh` :
+`install.sh` comporte deux phases. La commande ci-dessus lance la phase **venv**, qui :
 
 - vérifie Python ≥ 3.9 et les binaires système requis ;
 - crée `~/logs` et `~/web` ;
 - crée un environnement virtuel dans `~/.venvs` (surchargeable : `VENV_PATH=/chemin ./install.sh`) ;
 - installe les modules Python épinglés (`requirements.txt`) dans cet environnement.
 
-Lancez-le avec l'utilisateur qui exécutera le service (p. ex. un utilisateur dédié `recorder`).
+Lancez la phase venv avec l'utilisateur qui exécutera le service (p. ex. un utilisateur dédié `recorder`) ; elle refuse de s'exécuter en root. La phase **systemd** (`sudo ./install.sh systemd`, voir plus bas) installe les services. Utilisez `./install.sh --help` pour l'usage complet.
 
 ## Configuration
 
@@ -83,13 +83,13 @@ python rtsp_audio_event_recorder.py -f rtsp_audio_event_recorder-moninstance.con
 
 ### En service systemd (multi-instances)
 
-Placez une configuration par flux dans `~/rtsp_audio_configs/`, nommée `rtsp_audio_event_recorder-<instance>.conf`. Ajustez `install-systemd.conf` (utilisateur cible, home, chemin de l'environnement virtuel, dossier des configurations), puis, en root :
+Placez une configuration par flux dans `~/rtsp_audio_configs/`, nommée `rtsp_audio_event_recorder-<instance>.conf`. Ajustez `install-systemd.conf` (utilisateur cible, home, chemin de l'environnement virtuel, dossier des configurations), puis lancez la phase **systemd** de `install.sh` en root :
 
 ```bash
-./install-systemd.sh                  # installe/active/redémarre toutes les instances
-./install-systemd.sh -c moninstance   # une seule instance
-./install-systemd.sh -d               # retire toutes les instances
-./install-systemd.sh -d -c moninstance # retire une instance
+sudo ./install.sh systemd                   # installe/active/redémarre toutes les instances
+sudo ./install.sh systemd -c moninstance    # une seule instance
+sudo ./install.sh systemd -d                # retire toutes les instances
+sudo ./install.sh systemd -d -c moninstance # retire une instance
 ```
 
 L'installeur génère un gabarit `rtsp_audio_event_recorder@.service`, le copie dans `/etc/systemd/system/` seulement s'il a changé, lance `daemon-reload`, puis active et redémarre chaque instance. Gérez les instances avec les commandes `systemctl` habituelles :
