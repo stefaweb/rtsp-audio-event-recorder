@@ -71,6 +71,7 @@ import configparser
 import signal
 import io
 import contextlib
+from collections import deque
 import smtplib
 import re
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -522,7 +523,7 @@ def send_stream_error_alert(error_msg):
                     f"Timestamp: {now_ts()}"
                 )
 
-            send_email(
+            send_email_async(
                 EMAIL_TO_SUPPORT,
                 subject,
                 body
@@ -583,6 +584,14 @@ def send_email(to_address, subject, html_body):
 
     except Exception as e:
         logger.error(f"[EMAIL] Email sending failed: {e}")
+
+def send_email_async(to_address, subject, html_body):
+    """Send an email in a detached thread so SMTP latency never blocks capture."""
+    threading.Thread(
+        target=send_email,
+        args=(to_address, subject, html_body),
+        daemon=True,
+    ).start()
 
 def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0):
     """Convert WAV to MP3 with metadata and optionally send alert email"""
@@ -691,7 +700,7 @@ def convert_wav_to_mp3(wav_file, vad_detected=False, high_sound=False, avg_rms=0
 
         if ENABLE_EVENT_EMAILS:
             if EMAIL_TO:
-                send_email(EMAIL_TO, subject, body)
+                send_email_async(EMAIL_TO, subject, body)
         else:
             logger.info("[EMAIL] Event email disabled by configuration.")
 
@@ -797,6 +806,7 @@ def main():
     session_rms_sum = 0.0
     session_rms_count = 0
     buffer = np.array([], dtype=np.float32)
+    pretrigger_chunks = deque(maxlen=max(1, CONSECUTIVE_CHUNKS_REQUIRED))
     last_activity_ts = None
     segment_start_ts = None
     consecutive_chunks = 0
@@ -854,6 +864,10 @@ def main():
                 if now - startup_time < STARTUP_IGNORE_SEC:
                     continue
 
+                # Keep a short rolling pre-trigger buffer so an event's onset
+                # (the chunks that trigger detection) is captured, not discarded.
+                pretrigger_chunks.append(audio)
+
                 # Only accumulate audio if a segment is active
                 if segment_start_ts is not None:
                     buffer = np.append(buffer, audio)
@@ -873,8 +887,9 @@ def main():
 
                 if consecutive_chunks >= CONSECUTIVE_CHUNKS_REQUIRED and segment_start_ts is None:
 
-                    # Reset buffer when a new segment starts
-                    buffer = audio.copy()
+                    # Start the segment from the pre-trigger buffer so the onset
+                    # (the chunks that triggered detection) is not lost.
+                    buffer = np.concatenate(list(pretrigger_chunks)) if pretrigger_chunks else audio.copy()
 
                     segment_start_ts = now
                     vad_detected = bool(speech)
