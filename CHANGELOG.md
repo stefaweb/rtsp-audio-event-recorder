@@ -9,8 +9,10 @@ Date: 22-12-2026
 ### Fixed
 - Reliability: at session end, source WAV segments are now deleted **only** when both the concatenation and the MP3 conversion succeed. `concatenate_wavs()` and `convert_wav_to_mp3()` return a success flag. For concatenation the output **duration** is verified to cover the sum of the input segments, because the ffmpeg concat demuxer can exit 0 while producing a truncated file when a segment is missing or unreadable; the MP3 step already fails on a non-zero ffmpeg exit. On failure the segments are kept (in the temp dir) and the session is retried on the next expiry, instead of being lost.
 - Error handling: an application bug is no longer reported as a stream error. Only genuine stream failures (`RuntimeError`, `OSError`, `IOError`, `BrokenPipeError`) trigger the support alert; other exceptions are logged as `[BUG]` with a traceback and no alert.
+- Bounded temp usage: after `MAX_FINALIZE_RETRIES` (5) consecutive failed session finalizations, the kept source segments and the residual `_final.wav` are dropped and a support email is sent, instead of letting kept segments accumulate in the temp dir indefinitely (closes the accumulation caveat of the reliability fix above).
 
 ### Changed
+- Performance: an active segment is accumulated as a list of chunks joined once with `np.concatenate` at save time, instead of `np.append` on every chunk. This removes the O(n²) buffer recopy on long events and lowers CPU and the memory peak.
 - Installer unified: `install-systemd.sh` is merged into `install.sh` as a `systemd` sub-command (`sudo ./install.sh systemd [-f <conf>] [-d] [-c <instance>]`). The default `venv` phase is unchanged and now refuses to run as root; the `systemd` phase requires root. `install.sh` bumped to 1.2; `install-systemd.sh` removed (`install-systemd.conf` and `systemd-files/` unchanged).
 - Emails (event notifications and support alerts) are now sent in a detached daemon thread (`send_email_async()`), so SMTP latency can no longer stall audio capture (the main loop is not blocked waiting on `smtplib`).
 - Temp files moved out of the web output directory: the ffmpeg concat list (`concat_list_<PREFIX>.txt`) is now written to the temp dir instead of `OUTPUT_DIR`.
@@ -18,7 +20,7 @@ Date: 22-12-2026
 
 ### Notes
 - Output MP3 location, file names and ID3 tags are unchanged (musicindex compatibility).
-- On repeated concatenation/MP3 failure, kept segments accumulate until a session succeeds (acceptable for rare failures).
+- On repeated concatenation/MP3 failure, kept segments are retried, then dropped after `MAX_FINALIZE_RETRIES` attempts (bounded temp usage, support alerted).
 
 ## Version 1.1.0
 Date: 22-12-2026

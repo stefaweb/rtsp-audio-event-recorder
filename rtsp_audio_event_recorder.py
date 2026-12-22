@@ -793,6 +793,10 @@ stream_error_active = False
 last_error_mail_time = 0
 stream_recovery_time = 0
 
+# Give up and drop the kept source segments after this many consecutive failed
+# session finalizations, to bound temp-dir usage (otherwise they accumulate).
+MAX_FINALIZE_RETRIES = 5
+
 # ---------------- MAIN LOOP ----------------
 def main():
     process = None
@@ -801,11 +805,12 @@ def main():
     global stream_recovery_time
     global last_error_mail_time
     segment_files = []
+    finalize_failures = 0
     session_vad_detected = False
     session_high_sound = False
     session_rms_sum = 0.0
     session_rms_count = 0
-    buffer = np.array([], dtype=np.float32)
+    buffer_parts = []
     pretrigger_chunks = deque(maxlen=max(1, CONSECUTIVE_CHUNKS_REQUIRED))
     last_activity_ts = None
     segment_start_ts = None
@@ -868,9 +873,10 @@ def main():
                 # (the chunks that trigger detection) is captured, not discarded.
                 pretrigger_chunks.append(audio)
 
-                # Only accumulate audio if a segment is active
+                # Only accumulate audio if a segment is active. Chunks are kept
+                # in a list and joined once at save time (avoids O(n^2) recopy).
                 if segment_start_ts is not None:
-                    buffer = np.append(buffer, audio)
+                    buffer_parts.append(audio)
 
                 speech = get_speech_timestamps(
                     torch.from_numpy(audio),
@@ -889,7 +895,7 @@ def main():
 
                     # Start the segment from the pre-trigger buffer so the onset
                     # (the chunks that triggered detection) is not lost.
-                    buffer = np.concatenate(list(pretrigger_chunks)) if pretrigger_chunks else audio.copy()
+                    buffer_parts = list(pretrigger_chunks) if pretrigger_chunks else [audio]
 
                     segment_start_ts = now
                     vad_detected = bool(speech)
@@ -915,10 +921,11 @@ def main():
                     silence_elapsed = now - last_activity_ts
 
                     if silence_elapsed >= MAX_SILENCE_DURATION:
-                        wav_file = save_wav_file(buffer, SAMPLE_RATE, trim_silence_ms=int(TRIM_START_SEC * 1000))
+                        segment_audio = np.concatenate(buffer_parts) if buffer_parts else np.array([], dtype=np.float32)
+                        wav_file = save_wav_file(segment_audio, SAMPLE_RATE, trim_silence_ms=int(TRIM_START_SEC * 1000))
                         if wav_file:
                             segment_files.append(wav_file)
-                        buffer = np.array([], dtype=np.float32)
+                        buffer_parts = []
                         segment_start_ts = None
                         last_activity_ts = None
                         consecutive_chunks = 0
@@ -926,10 +933,11 @@ def main():
                 # --- FORCE EVENT DURATION ---
                 if segment_start_ts and now - segment_start_ts >= MAX_EVENT_DURATION:
                     logger.info(f"[EVENT] Event duration exceeded {MAX_EVENT_DURATION}s - forcing segment save.")
-                    wav_file = save_wav_file(buffer, SAMPLE_RATE)
+                    segment_audio = np.concatenate(buffer_parts) if buffer_parts else np.array([], dtype=np.float32)
+                    wav_file = save_wav_file(segment_audio, SAMPLE_RATE)
                     if wav_file:
                         segment_files.append(wav_file)
-                    buffer = np.array([], dtype=np.float32)
+                    buffer_parts = []
                     segment_start_ts = None
                     last_activity_ts = None
                     consecutive_chunks = 0
@@ -938,12 +946,13 @@ def main():
                 session_expired = recording_start_time is not None and now - recording_start_time >= MAX_SESSION_DURATION
                 if session_expired:
                     # 1. Flush active segment
-                    if segment_start_ts and len(buffer) > 0:
+                    if segment_start_ts and buffer_parts:
                         logger.info("[SESSION] Maximum session duration reached. Flushing active segment.")
-                        wav_file = save_wav_file(buffer, SAMPLE_RATE)
+                        segment_audio = np.concatenate(buffer_parts) if buffer_parts else np.array([], dtype=np.float32)
+                        wav_file = save_wav_file(segment_audio, SAMPLE_RATE)
                         if wav_file:
                             segment_files.append(wav_file)
-                        buffer = np.array([], dtype=np.float32)
+                        buffer_parts = []
                         segment_start_ts = None
                         last_activity_ts = None
                         consecutive_chunks = 0
@@ -966,11 +975,43 @@ def main():
                             segment_files = []
                             session_vad_detected = False
                             session_high_sound = False
+                            finalize_failures = 0
                         else:
+                            finalize_failures += 1
                             logger.error(
-                                "[SESSION] Concatenation or MP3 conversion failed; "
-                                "source segments kept for the next attempt."
+                                f"[SESSION] Concatenation or MP3 conversion failed "
+                                f"(attempt {finalize_failures}/{MAX_FINALIZE_RETRIES}); "
+                                f"source segments kept for the next attempt."
                             )
+                            if finalize_failures >= MAX_FINALIZE_RETRIES:
+                                # Bound temp-dir usage: drop the kept segments (and
+                                # the residual _final.wav) and alert support.
+                                dropped = sum(
+                                    1 for f in segment_files
+                                    if f != final_wav and os.path.exists(f)
+                                )
+                                for f in segment_files:
+                                    if os.path.exists(f) and f != final_wav:
+                                        os.remove(f)
+                                if final_wav and os.path.exists(final_wav):
+                                    os.remove(final_wav)
+                                segment_files = []
+                                session_vad_detected = False
+                                session_high_sound = False
+                                finalize_failures = 0
+                                logger.error(
+                                    f"[SESSION] Giving up after {MAX_FINALIZE_RETRIES} failed "
+                                    f"attempts; dropped {dropped} segment(s) to bound temp usage."
+                                )
+                                if EMAIL_TO_SUPPORT:
+                                    send_email_async(
+                                        EMAIL_TO_SUPPORT,
+                                        f"Recorder {PREFIX}: session finalize failed",
+                                        f"Session finalize (concatenation/MP3) failed "
+                                        f"{MAX_FINALIZE_RETRIES} times on {PREFIX}. "
+                                        f"{dropped} source segment(s) were dropped to bound "
+                                        f"temp usage.<br>Timestamp: {now_ts()}",
+                                    )
 
                     # 3. Reset session timer
                     session_rms_sum = 0.0
